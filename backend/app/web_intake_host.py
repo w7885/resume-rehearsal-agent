@@ -76,9 +76,17 @@ def _usable_candidate(item, sources):
     if ref is None or _list_page_url(ref['url']):
         return False
     text = ref['title'] + '\n' + ref['content']
-    return (len(item['company'].strip()) >= 2 and len(item['role'].strip()) >= 2
+    if not (len(item['company'].strip()) >= 2 and len(item['role'].strip()) >= 2
             and all(not item[name] or item[name] in text
-                    for name in ('company', 'role', 'location', 'employmentType')))
+                    for name in ('company', 'role', 'location', 'employmentType'))):
+        return False
+    try:
+        # 模型抽取的标签可能超长或含受限字符。这类候选逐条丢弃，不能让整批联网失败。
+        PublicSearchIntent(company=item['company'], role=item['role'],
+                           location=item['location'], employment_type=item['employmentType'])
+    except WebProviderError:
+        return False
+    return True
 
 
 _DISCOVERY_FAILURES = {

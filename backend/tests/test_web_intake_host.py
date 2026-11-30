@@ -294,6 +294,29 @@ class IntakeHostTests(unittest.TestCase):
         self.assertEqual(len(state['candidates']), 1)
         self.assertEqual(state['candidates'][0]['company'], '构造公司')
 
+    def test_overlong_candidate_label_is_dropped_not_aborting_batch(self):
+        # 英文页面抽出的岗位名常超 80 字；坏候选逐条丢弃，不能让整批联网失败。
+        long_role = '生命科学研发实习生' * 12
+        class OverlongRoleClient(IntakeClient):
+            async def complete_json(self, *, system, user, run_id='test'):
+                if system.startswith('提取公开岗位候选'):
+                    ref = json.loads(user)['references'][0]
+                    return SimpleNamespace(data={'candidates': [
+                        {'referenceId': ref['referenceId'], 'company': '构造公司', 'role': long_role,
+                         'location': '广州', 'employmentType': '实习'},
+                        {'referenceId': ref['referenceId'], 'company': '构造公司', 'role': '工程实习',
+                         'location': '广州', 'employmentType': '实习'}]})
+                return await super().complete_json(system=system, user=user, run_id=run_id)
+        session = self.ready(search_override=lambda _: search_response(TEXT + '\n' + long_role))
+        self.host.client_factory = lambda runtime, budget: OverlongRoleClient(runtime)
+        self.user_turn(session, '请按目标岗位整理技能。', 'overlong')
+        value = self.conversation(session)
+        self.assertIn('候选编号', value['messages'][-1]['content'])
+        self.assertNotIn('本次联网读取或核对未完成', value['messages'][-1]['content'])
+        with database(self.path) as c:
+            state = web_intake.load(c, session['sessionId'])
+        self.assertEqual([c['role'] for c in state['candidates']], ['工程实习'])
+
     def test_candidate_extraction_tolerates_echoed_type_field(self):
         class EchoTypeClient(IntakeClient):
             async def complete_json(self, *, system, user, run_id='test'):
