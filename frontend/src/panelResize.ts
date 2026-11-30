@@ -30,6 +30,19 @@ export function clampPanelWidth(kind: PanelKind, width: number, viewport: number
   return Math.min(max, Math.max(min, Math.round(width)));
 }
 
+/** Dragging the history panel below this width and releasing collapses it. */
+export const HISTORY_COLLAPSE_THRESHOLD = 140;
+/** The pointer may pull the history panel this narrow while previewing the collapse. */
+export const HISTORY_DRAG_MIN = 120;
+
+/** Drag-time clamping keeps the collapse preview possible; pointerup decides whether to collapse. */
+export function dragPanelWidth(kind: PanelKind, width: number, viewport: number, otherWidth: number, otherVisible: boolean) {
+  const limits = panelWidthLimits(kind, viewport, otherWidth, otherVisible);
+  const min = kind === 'history' ? Math.min(HISTORY_DRAG_MIN, limits.max) : limits.min;
+  if (!Number.isFinite(width)) return min;
+  return Math.min(limits.max, Math.max(min, Math.round(width)));
+}
+
 export function applyPanelWidths(stored: StoredPanelWidths, viewport: number, draftVisible: boolean) {
   const defaultHistory = defaultPanelWidth('history', viewport);
   const defaultDraft = defaultPanelWidth('draft', viewport);
