@@ -7,9 +7,41 @@ export function SessionHistoryRow({ session, selected, disabled, renameAvailable
   session: ChatSession; selected: boolean; disabled: boolean; renameAvailable: boolean; onOpen: () => void; onDelete: () => void; onRename: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [marquee, setMarquee] = useState(false);
   const row = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const titleWrap = useRef<HTMLSpanElement>(null);
+  const titleTrack = useRef<HTMLSpanElement>(null);
+  const titleAnimation = useRef<Animation | null>(null);
   const id = useId();
+  // Long titles loop in one direction only while the pointer is over the label itself.
+  const stopTitleMarquee = () => setMarquee(false);
+  const startTitleMarquee = () => {
+    const wrap = titleWrap.current;
+    const copy = titleTrack.current?.firstElementChild as HTMLElement | null;
+    if (!wrap || !copy) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (copy.scrollWidth - wrap.clientWidth <= 1) return;
+    setMarquee(true);
+  };
+  useEffect(() => {
+    if (!marquee) return;
+    const track = titleTrack.current;
+    const copy = track?.firstElementChild as HTMLElement | null;
+    if (!track || !copy) return;
+    // The second copy sits exactly one text width plus the gap after the first, so the loop has no jump.
+    const shift = copy.getBoundingClientRect().width + 24;
+    const duration = Math.max(1200, Math.round((shift / 40) * 1000));
+    const animation = track.animate([
+      { transform: 'translateX(0)' },
+      { transform: `translateX(-${shift}px)` },
+    ], { duration, iterations: Infinity, easing: 'linear' });
+    titleAnimation.current = animation;
+    return () => {
+      animation.cancel();
+      if (titleAnimation.current === animation) titleAnimation.current = null;
+    };
+  }, [marquee]);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => { if (!row.current?.contains(event.target as Node)) setOpen(false); };
@@ -17,10 +49,11 @@ export function SessionHistoryRow({ session, selected, disabled, renameAvailable
     return () => document.removeEventListener('pointerdown', outside);
   }, [open]);
   useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
+  const titleText = `${session.title}${session.mode === 'mock' ? ' · 模拟' : ''}`;
   return <div className={`cp-history-row ${selected ? 'cp-active' : ''}`} ref={row} onKeyDown={event => {
     if (event.key === 'Escape' && open) { event.stopPropagation(); setOpen(false); trigger.current?.focus(); }
   }}>
-    <button className="cp-history-item" disabled={disabled} aria-current={selected ? 'page' : undefined} onClick={() => { setOpen(false); onOpen(); }}><Icon name="chat" size={17} /><span>{session.title}{session.mode === 'mock' ? ' · 模拟' : ''}</span></button>
+    <button className="cp-history-item" disabled={disabled} aria-current={selected ? 'page' : undefined} onClick={() => { setOpen(false); onOpen(); }}><Icon name="chat" size={17} /><span className="cp-history-title" ref={titleWrap} onPointerEnter={startTitleMarquee} onPointerLeave={stopTitleMarquee}><span className={`cp-history-title-text${marquee ? ' cp-title-scrolling' : ''}`} ref={titleTrack}><span className="cp-history-title-copy">{titleText}</span>{marquee && <span className="cp-history-title-copy" aria-hidden="true">{titleText}</span>}</span></span></button>
     <button id={`session-actions-${session.sessionId}`} className="cp-session-more" ref={trigger} disabled={disabled} aria-label={`会话菜单：${session.title}`} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}><Icon name="more" size={18} /></button>
     {open && <div id={id} className="cp-session-menu"><button className="cp-session-rename" title={renameAvailable ? undefined : '当前后端尚未加载重命名功能'} disabled={!renameAvailable || session.status === 'running'} onClick={() => { setOpen(false); onRename(); }}><Icon name="edit" size={17} />重命名</button><button onClick={() => { setOpen(false); onDelete(); }}><Icon name="trash" size={17} />删除会话</button></div>}
   </div>;

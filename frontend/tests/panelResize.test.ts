@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  applyPanelWidths, clampPanelWidth, defaultPanelWidth, encodePanelWidths, keyboardPanelWidth, panelWidthLimits, parsePanelWidths, resizePanelWidth,
+  HISTORY_COLLAPSE_THRESHOLD, HISTORY_DRAG_MIN, applyPanelWidths, clampPanelWidth, defaultPanelWidth, dragPanelWidth, encodePanelWidths,
+  keyboardPanelWidth, panelWidthLimits, parsePanelWidths, resizePanelWidth,
 } from '../src/panelResize.ts';
 
 test('default widths stay aligned with the existing responsive breakpoints', () => {
@@ -72,4 +73,14 @@ test('stored widths reject malformed, array, wrong-type and out-of-range values'
   assert.deepEqual(parsePanelWidths('{"history":9999}'), { history: null, draft: null });
   assert.deepEqual(parsePanelWidths('{"history":222,"draft":354}'), { history: 222, draft: 354 });
   assert.deepEqual(parsePanelWidths(encodePanelWidths({ history: 240, draft: 390 })), { history: 240, draft: 390 });
+});
+
+test('dragging history may enter the collapse zone while draft keeps its normal minimum', () => {
+  assert.ok(HISTORY_COLLAPSE_THRESHOLD > HISTORY_DRAG_MIN);
+  assert.equal(dragPanelWidth('history', 100, 1200, 354, true), HISTORY_DRAG_MIN);
+  assert.equal(dragPanelWidth('history', 150, 1200, 354, true), 150);
+  assert.equal(dragPanelWidth('history', 1000, 1200, 354, true), 360);
+  assert.equal(dragPanelWidth('history', Number.NaN, 1200, 354, true), HISTORY_DRAG_MIN);
+  assert.equal(dragPanelWidth('draft', 100, 1200, 222, true), 280);
+  assert.equal(dragPanelWidth('draft', 1000, 1200, 222, true), 518);
 });

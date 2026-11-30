@@ -15,7 +15,7 @@ import ChatDraftPanel from './ChatDraftPanel';
 import ChatInspector from './ChatInspector';
 import type { Inspection } from './ChatInspector';
 import PanelResizer from './PanelResizer';
-import { PANEL_WIDTH_STORAGE_KEY, applyPanelWidths, clampPanelWidth, encodePanelWidths, parsePanelWidths } from './panelResize';
+import { HISTORY_COLLAPSE_THRESHOLD, HISTORY_DRAG_MIN, applyPanelWidths, clampPanelWidth, dragPanelWidth } from './panelResize';
 import type { PanelKind, StoredPanelWidths } from './panelResize';
 import { useChatDraft } from './useChatDraft';
 import { useVoiceInput } from './useVoiceInput';
@@ -76,12 +76,13 @@ export default function ChatPage({ onOpenSettings }: { onOpenSettings?: () => vo
     }, operation => { setSending(true); setAgentTask(operation); agentWebChoice.current = null; });
   const continuation = continuationRef.current;
   const [historyOpen, setHistoryOpen] = useState(false);
+  // Desktop keeps the sidebar open by default; widths reset to their defaults on reload.
+  const [historyCollapsed, setHistoryCollapsed] = useState(false);
   const [draftOpen, setDraftOpen] = useState(() => window.innerWidth >= 1000);
   const [viewport, setViewport] = useState(() => window.innerWidth);
-  const [panelWidths, setPanelWidths] = useState<StoredPanelWidths>(() => {
-    try { return parsePanelWidths(window.localStorage.getItem(PANEL_WIDTH_STORAGE_KEY)); }
-    catch { return { history: null, draft: null }; }
-  });
+  const [panelWidths, setPanelWidths] = useState<StoredPanelWidths>({ history: null, draft: null });
+  const panelWidthsRef = useRef(panelWidths);
+  panelWidthsRef.current = panelWidths;
   const [panelResizing, setPanelResizing] = useState(false);
   const [inspecting, setInspecting] = useState<Inspection | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ session: ChatSession; operation: ChatDeleteOperation } | null>(null);
@@ -241,11 +242,6 @@ export default function ChatPage({ onOpenSettings }: { onOpenSettings?: () => vo
     window.addEventListener('resize', update);
     return () => window.removeEventListener('resize', update);
   }, []);
-  useEffect(() => {
-    if (panelWidths.history == null && panelWidths.draft == null) return;
-    try { window.localStorage.setItem(PANEL_WIDTH_STORAGE_KEY, encodePanelWidths(panelWidths)); }
-    catch { /* Local width persistence is optional. */ }
-  }, [panelWidths]);
   useEffect(() => {
     const element = composer.current;
     if (element) { element.style.height = 'auto'; element.style.height = `${Math.min(element.scrollHeight, 150)}px`; }
@@ -537,10 +533,15 @@ export default function ChatPage({ onOpenSettings }: { onOpenSettings?: () => vo
 
   const draftColumn = draftOpen && viewport >= 1000;
   const applied = applyPanelWidths(panelWidths, viewport, draftColumn);
-  const historyWidth = applied.history;
+  // While dragging into the collapse zone, preview the real width instead of the clamped minimum.
+  const historyWidth = panelResizing && panelWidths.history != null && panelWidths.history < applied.historyLimits.min
+    ? panelWidths.history
+    : applied.history;
   const draftWidth = applied.draft;
   const historyLimits = applied.historyLimits;
   const draftLimits = applied.draftLimits;
+  const showHistory = viewport <= 680 || !historyCollapsed;
+  const historyVisible = viewport <= 680 ? historyOpen : !historyCollapsed;
   const panelStyle = {
     ...(panelWidths.history == null ? {} : { '--cp-history-width': `${historyWidth}px` }),
     ...(panelWidths.draft == null ? {} : { '--cp-draft-width': `${draftWidth}px` }),
@@ -549,15 +550,34 @@ export default function ChatPage({ onOpenSettings }: { onOpenSettings?: () => vo
     setPanelWidths(previous => {
       const current = applyPanelWidths(previous, viewport, draftColumn);
       return kind === 'history'
-        ? { ...previous, history: clampPanelWidth('history', width, viewport, current.draft, draftColumn) }
+        ? { ...previous, history: dragPanelWidth('history', width, viewport, current.draft, draftColumn) }
         : { ...previous, draft: clampPanelWidth('draft', width, viewport, current.history, true) };
     });
   };
+  // Releasing inside the collapse zone hides the sidebar; otherwise snap back into its limits.
+  const finishHistoryResize = () => {
+    const width = panelWidthsRef.current.history;
+    if (width == null) return;
+    if (width < HISTORY_COLLAPSE_THRESHOLD) {
+      setHistoryCollapsed(true);
+      setPanelWidths(previous => ({ ...previous, history: null }));
+      return;
+    }
+    setPanelWidths(previous => previous.history == null ? previous
+      : { ...previous, history: applyPanelWidths(previous, viewport, draftColumn).history });
+  };
+  // Mirrors the 当前稿 toggle: mobile opens the overlay, desktop shows or hides the column.
+  const toggleHistoryPanel = () => {
+    if (viewport <= 680) { setHistoryOpen(open => !open); return; }
+    const nextCollapsed = !historyCollapsed;
+    setHistoryCollapsed(nextCollapsed);
+    if (!nextCollapsed) setPanelWidths(previous => ({ ...previous, history: null }));
+  };
 
-  return <div className={`cp-page cp-live ${draftOpen ? 'cp-with-draft' : ''} ${panelResizing ? 'cp-resizing' : ''}`} style={panelStyle}>
+  return <div className={`cp-page cp-live ${draftOpen ? 'cp-with-draft' : ''} ${panelResizing ? 'cp-resizing' : ''} ${historyCollapsed ? 'cp-history-collapsed' : ''}`} style={panelStyle}>
     <a className="cp-skip" href="#live-composer">跳到对话输入框</a>
     {historyOpen && <button className="cp-shade" aria-label="关闭会话列表" onClick={() => setHistoryOpen(false)} />}
-    <aside className={`cp-history ${historyOpen ? 'cp-history-open' : ''}`} aria-label="会话历史">
+    {showHistory && <aside className={`cp-history ${historyOpen ? 'cp-history-open' : ''}`} aria-label="会话历史">
       <div className="cp-brand"><span className="cp-logo">历</span><strong>历历在练</strong><button className="cp-icon cp-mobile-close" aria-label="关闭会话列表" onClick={() => setHistoryOpen(false)}><Icon name="close" /></button></div>
       <button className="cp-new" disabled={webUnsettled || loading || sending || !!pending || !!deleteTarget || !!renameTarget} onClick={() => { void navigate(null); }}><Icon name="plus" size={18} />新对话</button>
       <div className="cp-history-label">已保存的会话</div>
@@ -572,12 +592,16 @@ export default function ChatPage({ onOpenSettings }: { onOpenSettings?: () => vo
           <Icon name="settings" size={18} />设置
         </button>
       </footer> : <footer className="cp-profile"><span className="cp-profile-icon">我</span><span>我的空间<small>{workspaceCopy.history}</small></span></footer>}
-    </aside>
+    </aside>}
 
-    {viewport > 680 && <PanelResizer kind="history" label="调整会话列表宽度" current={historyWidth} min={historyLimits.min} max={historyLimits.max} onResize={width => resizePanel('history', width)} onActiveChange={setPanelResizing} />}
+    {viewport > 680 && !historyCollapsed && <PanelResizer kind="history" label="调整会话列表宽度" current={historyWidth} min={historyLimits.min} max={historyLimits.max} dragMin={HISTORY_DRAG_MIN} onResize={width => resizePanel('history', width)} onActiveChange={active => { setPanelResizing(active); if (!active) finishHistoryResize(); }} />}
 
     <main className="cp-chat" aria-label="真实聊天保存与恢复">
-      <header className="cp-chat-header"><div className="cp-header-title"><button className="cp-icon cp-menu" aria-label="展开会话列表" onClick={() => setHistoryOpen(true)}><Icon name="menu" /></button><h1>{conversation?.session.title ?? '新对话'}</h1><span className="cp-preview-badge">{readOnly ? '模拟历史' : workspaceCopy.storage}</span></div><div className="cp-live-header-tools"><button className="cp-icon" aria-label="重新读取会话" title="重新读取会话" disabled={loading || sending || !!pending} onClick={() => { void navigate(conversation?.session.sessionId ?? null); }}><Icon name="chat" size={17} /></button><button className={`cp-draft-toggle ${draftOpen ? 'cp-selected' : ''}`} aria-label="切换当前稿" title="当前稿" aria-pressed={draftOpen} onClick={() => setDraftOpen(!draftOpen)}><Icon name="panel" size={18} /><span>当前稿</span></button></div></header>
+      <header className="cp-chat-header">
+        <div className="cp-header-left"><button className="cp-icon cp-sidebar-toggle" aria-label={historyVisible ? '收起会话列表' : '展开会话列表'} title={historyVisible ? '收起会话列表' : '展开会话列表'} aria-pressed={historyVisible} onClick={toggleHistoryPanel}><Icon name="sidebar" size={18} /></button><span className="cp-preview-badge">{readOnly ? '模拟历史' : workspaceCopy.storage}</span></div>
+        <div className="cp-header-center"><h1>{conversation?.session.title ?? '新对话'}</h1></div>
+        <div className="cp-live-header-tools"><button className="cp-icon" aria-label="重新读取会话" title="重新读取会话" disabled={loading || sending || !!pending} onClick={() => { void navigate(conversation?.session.sessionId ?? null); }}><Icon name="chat" size={17} /></button><button className={`cp-draft-toggle ${draftOpen ? 'cp-selected' : ''}`} aria-label="切换当前稿" title="当前稿" aria-pressed={draftOpen} onClick={() => setDraftOpen(!draftOpen)}><Icon name="panel" size={18} /><span>当前稿</span></button></div>
+      </header>
       <div className="cp-thread" ref={thread}>
         {loading && !conversation && <p className="cp-live-system" role="status">{workspaceCopy.loading}</p>}
         {conversation?.messages.length ? <div className="cp-message-list"><div className="cp-chat-date">已保存的原始对话</div>{conversation.messages.filter(message => message.attachments.length || message.assistant?.sourceRefs.length || message.assistant?.externalReferences?.length || !isLegacySegmentAnnouncement(message.content, message.role)).map(message => <article key={message.messageId} className={`cp-message cp-${message.role}`} aria-label={message.role === 'user' ? '已保存用户消息' : '已保存助手消息'}>{message.role === 'assistant' && <div className="cp-agent-avatar" aria-hidden="true">历</div>}<div className="cp-message-content">{message.historical && <span className="cp-live-historical">历史内容 · 不自动作为当前事实</span>}{message.assistant?.mode === 'synthetic' && <span className="cp-live-historical">构造示例 · 非真实 Agent 回复</span>}{message.role === 'user' && message.replyToMessageId && <span className="cp-replied-to">回复：{conversation.messages.find(item => item.messageId === message.replyToMessageId)?.content.slice(0, 70) ?? '已保存的询问'}</span>}<MessageText content={message.content} role={message.role} />{message.attachments.map(material => <button className="cp-attachment" key={material.materialId} onClick={() => setInspecting(material)}><span className="cp-file-symbol"><Icon name="attach" size={18} /></span><span>{material.name}<small>{sizeLabel(material.byteSize)}{material.current ? '' : ' · 历史附件'}</small></span><Icon name="chevron" size={15} /></button>)}{message.assistant && <div className="cp-reply-tools">{!!message.assistant.sourceRefs.length && <button onClick={() => setInspecting({replyMessage:message})}>查看依据</button>}{message.assistant.questionState === 'awaiting_reply' && <button disabled={unavailable} aria-pressed={draft.replyToMessageId === message.messageId} onClick={() => selectReply(message)}>回复这条询问</button>}</div>}</div></article>)}{(readOnly || !conversation.capabilities.agentAvailable) && <p className="cp-live-system">{readOnly ? '这是旧版模拟会话，仅恢复原始记录；请新建对话保存个人材料。' : '消息与原件已保存。分析服务当前未启用，可以继续保存材料和编辑当前稿。'}</p>}</div>

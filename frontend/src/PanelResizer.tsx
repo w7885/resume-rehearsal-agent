@@ -8,12 +8,14 @@ type PanelResizerProps = {
   current: number;
   min: number;
   max: number;
+  /** Lower bound while dragging; lets the history panel preview its collapse state. */
+  dragMin?: number;
   onResize: (width: number) => void;
   onActiveChange: (active: boolean) => void;
 };
 
 /** A focusable vertical separator. Window listeners keep the drag stable outside the handle. */
-export default function PanelResizer({ kind, label, current, min, max, onResize, onActiveChange }: PanelResizerProps) {
+export default function PanelResizer({ kind, label, current, min, max, dragMin, onResize, onActiveChange }: PanelResizerProps) {
   const [active, setActive] = useState(false);
   const drag = useRef<{ clientX: number; width: number } | null>(null);
   const cleanup = useRef<(() => void) | null>(null);
@@ -42,7 +44,8 @@ export default function PanelResizer({ kind, label, current, min, max, onResize,
     const move = (moveEvent: globalThis.PointerEvent) => {
       const state = drag.current;
       if (!state || moveEvent.buttons === 0) return;
-      onResize(state.width + (kind === 'history' ? 1 : -1) * (moveEvent.clientX - state.clientX));
+      const next = state.width + (kind === 'history' ? 1 : -1) * (moveEvent.clientX - state.clientX);
+      onResize(Math.min(max, Math.max(dragMin ?? min, next)));
     };
     const end = () => stop();
     window.addEventListener('pointermove', move, true);
