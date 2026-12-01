@@ -25,7 +25,9 @@ from app.agent.memory import (
     StepTrace,
     derive_phase,
     effect_state,
+    fact_quotes,
     followup_count,
+    judge_fact,
     load_experience,
     reconcile,
     record_question,
@@ -52,6 +54,7 @@ from app.agent.questions import (
     with_answer_guidance,
 )
 from app.agent.section_policy import EXPERIENCE_KINDS, question as section_question
+from app.agent.thickness import review_band
 from app.agent.tools import TOOL_SPECS, ToolContext, execute_tool, tool_spec_text
 
 _PHRASES = {
@@ -275,6 +278,7 @@ async def run_loop(
         sink.emit("run_started", focus_experience_id=focus_id)
 
     thin_review: dict[str, str] = {}
+    review_failed = False
 
     def refresh() -> None:
         nonlocal ctx, docs, phases, focus_doc
@@ -465,8 +469,36 @@ async def run_loop(
         )
         return finish_result("waiting_user")
 
+    async def ensure_thin_review() -> None:
+        nonlocal review_failed
+        if focus_doc is None or focus_doc.kind not in EXPERIENCE_KINDS:
+            return
+        items = []
+        for fact in focus_doc.facts:
+            if (fact.status != "active" or fact.id in thin_review
+                    or fact.slot not in {"responsibility", "action"}):
+                continue
+            judgment = judge_fact(focus_doc, fact)
+            if judgment.verdict != "band":
+                continue
+            items.append({"fact_id": fact.id, "slot": fact.slot,
+                          "statement": fact.statement,
+                          "quotes": fact_quotes(focus_doc, fact)})
+        if not items:
+            return
+        try:
+            llm_call = getattr(llm, "complete_json", None) or llm.decide
+            thin_review.update(await review_band(items, llm_call))
+        except Exception:
+            thin_review.update({item["fact_id"]: "thin" for item in items})
+            if not review_failed:
+                review_failed = True
+                sink.emit("warning", code="thickness_review_failed",
+                          message="具体度复核失败，本轮按笼统表述处理。")
+
     async def ask_model(note: str) -> tuple[StepDecision | None, int, int, int]:
         nonlocal decision_snapshot, decision_web_binding
+        await ensure_thin_review()
         decision_snapshot = capture_proposal_snapshot(
             ctx, focus_id, block_id=focus_doc.block_id if focus_doc else None, run_id=run_id)
         web = ctx.web_context
