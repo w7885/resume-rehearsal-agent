@@ -41,7 +41,7 @@ class SectionClient(proactive.ProactiveClient):
                 if not any(f.slot == last.slot and f.status == 'active' for f in doc.facts):
                     return SimpleNamespace(data={'action': 'tool', 'tool': 'save_facts', 'args': {
                         'experience_id': target,
-                        'facts': [{'slot': last.slot, 'statement': last.answer_quote or '已确认'}]}})
+                        'facts': [{'slot': last.slot, 'statement': last.answer_quote or '负责问卷发放'}]}})
             if not doc.questions:
                 return SimpleNamespace(data={'action': 'ask_user', 'message': '查询脚本中，你本人负责哪部分？', 'slot': 'responsibility'})
             effect = effect_state(doc)
