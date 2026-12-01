@@ -181,7 +181,7 @@ def _fallback_ask(doc, requirements, state):
         candidates = [(text, slot)] if text else []
     else:
         candidates = question_candidates(
-            doc, overlay=getattr(state, 'thin_review', {}),
+            doc, overlay=state.thin_review,
             source_texts=state.source_texts, source_kinds=state.source_kinds)
     for text, slot in candidates:
         checked = check(AskStep(action='ask_user', message=text, slot=slot), state)

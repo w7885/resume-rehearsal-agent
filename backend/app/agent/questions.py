@@ -52,8 +52,6 @@ _EFFECT_FOLLOWUP_GUIDES = (
     "可说少做的一步或一条实际反馈；没有就说没有。",
     "举一个具体变化，比如少做一步或收到一条反馈；没有就照实说。",
 )
-_EFFECT_DETAIL = ("收到反馈后，你具体改了什么？"
-                  "比如改了哪一步或删掉了什么；没有改动也可以照实说。")
 _TECH_DETAIL_GUIDE = "说清它对应哪项工作或环节，不用展开细节。"
 
 _GAP_TEMPLATES = {
@@ -194,16 +192,6 @@ def detail_question(doc, slot):
             if len(text) <= MAX_QUESTION_LENGTH:
                 return text
     return guided_question(doc, slot, variant=next_guide_variant(doc, slot))
-
-
-def needs_effect_detail(doc):
-    """反馈类短答缺具体变化时，再问一次“改了什么”。"""
-    settled = [q for q in doc.questions if q.slot == "effect"
-               and q.outcome in {"answered", "declined"}]
-    if not settled or len(settled) > 2:
-        return False
-    last = settled[-1]
-    return terse_answer(last) and "反馈" in (last.answer_quote or "")
 
 
 def next_guide_variant(doc, slot):
