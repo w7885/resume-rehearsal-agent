@@ -218,3 +218,50 @@ def effective(judgment: Judgment, fact_id: str, overlay: dict[str, str] | None =
     if judgment.verdict == "band":
         return "thin" if (overlay or {}).get(fact_id) == "thin" else "thick"
     return "thick"
+
+
+def _review_prompt(items: list[dict]) -> str:
+    from app.agent.prompts import build_thickness_review_prompt
+    lines = [build_thickness_review_prompt(), "", "## 待复核"]
+    for item in items:
+        lines.append(f"fact_id={item['fact_id']} slot={item['slot']} "
+                     f"statement={item['statement']}")
+        for quote in item.get("quotes") or []:
+            lines.append(f"<quote>{quote}</quote>")
+    return "\n".join(lines)
+
+
+async def review_band(items: list[dict], llm_call) -> dict[str, str]:
+    """One-way review: every submitted band fact gets thin or thick.
+
+    A thick verdict survives only with a span found verbatim in the fact or its
+    quotes. Malformed payloads fail closed to thin; transport errors propagate
+    so the caller can warn and cache the fallback.
+    """
+    if not items:
+        return {}
+    completion = await llm_call(
+        system=_review_prompt(items), user="", run_id="thickness-review",
+        max_tokens=600,
+    )
+    data = getattr(completion, "data", completion)
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        return {item["fact_id"]: "thin" for item in items}
+    by_id = {item["fact_id"]: item for item in items}
+    overlay: dict[str, str] = {}
+    for row in results:
+        if not isinstance(row, dict):
+            continue
+        fact_id = row.get("fact_id")
+        item = by_id.get(fact_id)
+        if item is None:
+            continue
+        span = row.get("span")
+        corpus = item.get("statement", "") + "\n" + "\n".join(item.get("quotes") or [])
+        verified = (row.get("verdict") == "thick"
+                    and isinstance(span, str) and span.strip() and span in corpus)
+        overlay[fact_id] = "thick" if verified else "thin"
+    for item in items:
+        overlay.setdefault(item["fact_id"], "thin")
+    return overlay
