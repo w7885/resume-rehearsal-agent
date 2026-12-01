@@ -147,9 +147,14 @@ class EffectFallbackTests(unittest.TestCase):
             experience_id='p1', seq=1, kind='project', title='构造项目',
             raw_text=BEFORE, block_id='p1', block_revision=1,
         )
+        statement_by_slot = {
+            'responsibility': '负责问卷发放',
+            'context': '因为教务排课冲突而重新设计流程',
+            'action': '通过问卷收集了200份反馈',
+        }
         for slot in ('responsibility', 'context', 'action'):
             doc.facts.append(Fact(
-                id=f'f-{slot}', slot=slot, statement=f'{slot}已确认',
+                id=f'f-{slot}', slot=slot, statement=statement_by_slot[slot],
                 created_at='2026-01-01T00:00:00Z',
             ))
         if kwargs.get('effect') == 'followup':

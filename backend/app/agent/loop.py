@@ -47,12 +47,7 @@ from app.agent.schemas import (
 )
 from app.agent.store import AgentStateStore
 from app.agent.questions import (
-    _EFFECT_DETAIL,
-    detail_question,
-    detail_slot,
-    guided_question,
-    needs_effect_detail,
-    next_guide_variant,
+    question_candidates,
     requirement_question,
     with_answer_guidance,
 )
@@ -156,31 +151,12 @@ def _fallback_question(doc: ExperienceDoc) -> tuple[str | None, str | None]:
         return None, None
     if doc.kind not in EXPERIENCE_KINDS:
         text, slot = section_question(doc)
-        if any(q.outcome in {'answered', 'declined'} and q.slot in {'details', 'strength', 'preference'} for q in doc.questions):
+        if any(q.outcome in {'answered', 'declined'}
+               and q.slot in {'details', 'strength', 'preference'} for q in doc.questions):
             return None, None
         return text, slot
-    slot = detail_slot(doc)
-    if slot:
-        return detail_question(doc, slot), slot
-    effect = effect_state(doc)
-    if effect == "followup":
-        if needs_effect_detail(doc):
-            return _EFFECT_DETAIL, "effect"
-        return guided_question(
-            doc, 'effect', effect_followup=True,
-            variant=next_guide_variant(doc, 'effect'),
-        ), "effect"
-    active_slots = {fact.slot for fact in doc.facts if fact.status == "active"}
-    active_slots.update(supported_experience_slots(doc))
-    answered_slots = {q.slot for q in doc.questions if q.outcome in {'answered', 'declined'}}
-    for slot in _SLOT_ORDER:
-        if slot == "effect" and effect in {"absent", "confirmed"}:
-            continue
-        if slot in doc.declined or slot in active_slots or slot in answered_slots:
-            continue
-        text = guided_question(doc, slot, variant=next_guide_variant(doc, slot))
-        return text, slot
-    return None, None
+    candidates = question_candidates(doc)
+    return candidates[0] if candidates else (None, None)
 
 
 def _fallback_ask(doc, requirements, state):
@@ -198,14 +174,21 @@ def _fallback_ask(doc, requirements, state):
         if checked.violation is None:
             return text, slot, ref, quote, violations
         violations.append(checked.violation)
-    text, slot = _fallback_question(doc)
-    if text is None:
+    if doc.no_fact_streak >= 2 or doc.round >= MAX_ROUNDS:
         return None, None, None, None, violations
-    checked = check(AskStep(action='ask_user', message=text, slot=slot), state)
-    if checked.violation is not None:
+    if doc.kind not in EXPERIENCE_KINDS:
+        text, slot = _fallback_question(doc)
+        candidates = [(text, slot)] if text else []
+    else:
+        candidates = question_candidates(
+            doc, overlay=getattr(state, 'thin_review', {}),
+            source_texts=state.source_texts, source_kinds=state.source_kinds)
+    for text, slot in candidates:
+        checked = check(AskStep(action='ask_user', message=text, slot=slot), state)
+        if checked.violation is None:
+            return text, slot, None, None, violations
         violations.append(checked.violation)
-        return None, None, None, None, violations
-    return text, slot, None, None, violations
+    return None, None, None, None, violations
 
 
 async def run_loop(

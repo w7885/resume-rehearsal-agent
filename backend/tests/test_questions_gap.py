@@ -1,7 +1,10 @@
 """Gap-driven fallback candidates, one question mark and no digits."""
 import unittest
 
+from app.agent.guard import MAX_ROUNDS, GuardState
+from app.agent.loop import _fallback_ask
 from app.agent.memory import ExperienceDoc, Fact, Question
+from app.agent.ports import SessionContext, SessionInfo
 from app.agent.questions import gap_template, question_candidates
 
 
@@ -85,6 +88,43 @@ class CandidateTests(unittest.TestCase):
         thin = doc(fact('responsibility', '负责工作'), questions=questions)
         self.assertNotIn('responsibility',
                          [slot for _, slot in question_candidates(thin)])
+
+
+def guard_state(value):
+    return GuardState(
+        session=SessionContext(session=SessionInfo(session_id='test',
+                                                   experience_order=['p1'])),
+        focus_doc=value, anchor_text=value.raw_text,
+        source_texts={'resume': value.raw_text}, source_kinds={'resume': 'resume'},
+    )
+
+
+class FallbackIterationTests(unittest.TestCase):
+    def test_duplicate_first_candidate_falls_through_to_the_next(self):
+        duplicate = gap_template('responsibility', 'SCOPE')
+        value = doc(
+            fact('responsibility', '负责工作'),
+            questions=[Question(id='q1', slot='responsibility', text=duplicate,
+                                fingerprint='dup', outcome='answered')],
+        )
+        text, slot, _, _, violations = _fallback_ask(value, [], guard_state(value))
+        self.assertIsNotNone(text)
+        self.assertEqual(slot, 'action')
+        self.assertEqual(violations[0].code, 'question_repeat')
+
+    def test_no_candidate_returns_none_with_violations(self):
+        value = doc(fact('responsibility', '负责工作'))
+        value.declined = ['responsibility', 'action', 'effect', 'context',
+                          'evidence', 'tech']
+        text, slot, _, _, _ = _fallback_ask(value, [], guard_state(value))
+        self.assertIsNone(text)
+        self.assertIsNone(slot)
+
+    def test_round_limit_returns_none(self):
+        value = doc(fact('responsibility', '负责工作'))
+        value.round = MAX_ROUNDS
+        text, slot, _, _, _ = _fallback_ask(value, [], guard_state(value))
+        self.assertIsNone(text)
 
 
 if __name__ == '__main__':
