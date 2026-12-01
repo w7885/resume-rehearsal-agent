@@ -49,12 +49,12 @@ def state(*, effect_state_value=None, direct=False, before=BEFORE):
         doc.declined.append('effect')
     elif effect_state_value == 'active':
         doc.facts.append(Fact(
-            id='f1', slot='effect', statement='接口测试效率提高',
+            id='f1', slot='effect', statement='接口测试耗时从每人30分钟缩短到10分钟',
             created_at='2026-01-01T00:00:00Z',
         ))
     elif effect_state_value == 'superseded':
         doc.facts.append(Fact(
-            id='f1', slot='effect', statement='接口测试效率提高',
+            id='f1', slot='effect', statement='接口测试耗时从每人30分钟缩短到10分钟',
             status='superseded', created_at='2026-01-01T00:00:00Z',
         ))
     return GuardState(
@@ -161,7 +161,7 @@ class EffectFallbackTests(unittest.TestCase):
             doc.declined.append('effect')
         elif kwargs.get('effect') == 'active':
             doc.facts.append(Fact(
-                id='f-effect', slot='effect', statement='接口测试效率提高',
+                id='f-effect', slot='effect', statement='接口测试耗时从每人30分钟缩短到10分钟',
                 created_at='2026-01-01T00:00:00Z',
             ))
         return doc
@@ -268,7 +268,7 @@ class EffectStateTests(unittest.TestCase):
             ))
         if status is not None:
             doc.facts.append(Fact(
-                id='f1', slot='effect', statement='接口测试效率提高',
+                id='f1', slot='effect', statement='接口测试耗时从每人30分钟缩短到10分钟',
                 status=status, created_at='2026-01-01T00:00:00Z',
             ))
         return doc
