@@ -44,9 +44,9 @@ class RecoveryClient(ProactiveClient):
             return SimpleNamespace(data={'action': 'tool', 'tool': 'save_facts', 'args': {
                 'experience_id': focus, 'facts': [
                     {'slot': 'responsibility', 'statement': '负责开发'},
-                    {'slot': 'context', 'statement': '查找学生信息'},
+                    {'slot': 'context', 'statement': '为了解决手工查找学生信息效率低的问题'},
                     {'slot': 'action', 'statement': '使用sqlite3保存数据'},
-                    {'slot': 'effect', 'statement': '查询比逐行查找方便'},
+                    {'slot': 'effect', 'statement': '查询耗时从逐行查找的10分钟缩短到1分钟'},
                     {'slot': 'tech', 'statement': 'Python sqlite3'},
                 ]}})
         if not any(q.slot == 'evidence' for q in doc.questions):

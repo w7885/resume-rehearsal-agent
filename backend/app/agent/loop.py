@@ -274,6 +274,8 @@ async def run_loop(
     if emit_start:
         sink.emit("run_started", focus_experience_id=focus_id)
 
+    thin_review: dict[str, str] = {}
+
     def refresh() -> None:
         nonlocal ctx, docs, phases, focus_doc
         ctx = repo.get_session_context(session_id)
@@ -331,6 +333,7 @@ async def run_loop(
             focus_block_markdown=focus_block,
             state_revision_changed=state_revision_changed,
             direct_rewrite=bool(_DIRECT_REWRITE.search(current_user_text())),
+            thin_review=thin_review,
             recent_calls=[
                 call_signature(trace.tool or "", trace.args)
                 for trace in traces
@@ -471,7 +474,8 @@ async def run_loop(
                                  'ids':[r['referenceId'] for r in web.get('references',[])]}
                                 if web.get('references') else None)
         user = assemble_context(
-            ctx, docs, phases, focus_id, session_goal=session_goal
+            ctx, docs, phases, focus_id, session_goal=session_goal,
+            overlay=thin_review,
         )
         if history:
             user += "\n\n## 本轮已执行\n" + "\n".join(history)
