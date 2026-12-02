@@ -21,7 +21,7 @@ def state(*, answered=False, direct=False, effect=False):
     if answered:
         doc.questions.append(Question(id='q1', slot='responsibility', text='你负责哪部分？', fingerprint='f', outcome='answered'))
     if effect:
-        doc.facts.append(Fact(id='f1', slot='effect', statement='接口测试效率提高'))
+        doc.facts.append(Fact(id='f1', slot='effect', statement='接口测试耗时从每人30分钟缩短到10分钟'))
     return GuardState(
         session=SessionContext(session=SessionInfo(session_id='test', experience_order=['p1', 'p2']),
                                draft_blocks=[DraftBlock(block_id='p1', markdown=BEFORE)]),

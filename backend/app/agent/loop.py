@@ -25,7 +25,9 @@ from app.agent.memory import (
     StepTrace,
     derive_phase,
     effect_state,
+    fact_quotes,
     followup_count,
+    judge_fact,
     load_experience,
     reconcile,
     record_question,
@@ -47,16 +49,12 @@ from app.agent.schemas import (
 )
 from app.agent.store import AgentStateStore
 from app.agent.questions import (
-    _EFFECT_DETAIL,
-    detail_question,
-    detail_slot,
-    guided_question,
-    needs_effect_detail,
-    next_guide_variant,
+    question_candidates,
     requirement_question,
     with_answer_guidance,
 )
 from app.agent.section_policy import EXPERIENCE_KINDS, question as section_question
+from app.agent.thickness import review_band
 from app.agent.tools import TOOL_SPECS, ToolContext, execute_tool, tool_spec_text
 
 _PHRASES = {
@@ -156,31 +154,12 @@ def _fallback_question(doc: ExperienceDoc) -> tuple[str | None, str | None]:
         return None, None
     if doc.kind not in EXPERIENCE_KINDS:
         text, slot = section_question(doc)
-        if any(q.outcome in {'answered', 'declined'} and q.slot in {'details', 'strength', 'preference'} for q in doc.questions):
+        if any(q.outcome in {'answered', 'declined'}
+               and q.slot in {'details', 'strength', 'preference'} for q in doc.questions):
             return None, None
         return text, slot
-    slot = detail_slot(doc)
-    if slot:
-        return detail_question(doc, slot), slot
-    effect = effect_state(doc)
-    if effect == "followup":
-        if needs_effect_detail(doc):
-            return _EFFECT_DETAIL, "effect"
-        return guided_question(
-            doc, 'effect', effect_followup=True,
-            variant=next_guide_variant(doc, 'effect'),
-        ), "effect"
-    active_slots = {fact.slot for fact in doc.facts if fact.status == "active"}
-    active_slots.update(supported_experience_slots(doc))
-    answered_slots = {q.slot for q in doc.questions if q.outcome in {'answered', 'declined'}}
-    for slot in _SLOT_ORDER:
-        if slot == "effect" and effect in {"absent", "confirmed"}:
-            continue
-        if slot in doc.declined or slot in active_slots or slot in answered_slots:
-            continue
-        text = guided_question(doc, slot, variant=next_guide_variant(doc, slot))
-        return text, slot
-    return None, None
+    candidates = question_candidates(doc)
+    return candidates[0] if candidates else (None, None)
 
 
 def _fallback_ask(doc, requirements, state):
@@ -198,14 +177,21 @@ def _fallback_ask(doc, requirements, state):
         if checked.violation is None:
             return text, slot, ref, quote, violations
         violations.append(checked.violation)
-    text, slot = _fallback_question(doc)
-    if text is None:
+    if doc.no_fact_streak >= 2 or doc.round >= MAX_ROUNDS:
         return None, None, None, None, violations
-    checked = check(AskStep(action='ask_user', message=text, slot=slot), state)
-    if checked.violation is not None:
+    if doc.kind not in EXPERIENCE_KINDS:
+        text, slot = _fallback_question(doc)
+        candidates = [(text, slot)] if text else []
+    else:
+        candidates = question_candidates(
+            doc, overlay=state.thin_review,
+            source_texts=state.source_texts, source_kinds=state.source_kinds)
+    for text, slot in candidates:
+        checked = check(AskStep(action='ask_user', message=text, slot=slot), state)
+        if checked.violation is None:
+            return text, slot, None, None, violations
         violations.append(checked.violation)
-        return None, None, None, None, violations
-    return text, slot, None, None, violations
+    return None, None, None, None, violations
 
 
 async def run_loop(
@@ -291,6 +277,9 @@ async def run_loop(
     if emit_start:
         sink.emit("run_started", focus_experience_id=focus_id)
 
+    thin_review: dict[str, str] = {}
+    review_failed = False
+
     def refresh() -> None:
         nonlocal ctx, docs, phases, focus_doc
         ctx = repo.get_session_context(session_id)
@@ -348,6 +337,7 @@ async def run_loop(
             focus_block_markdown=focus_block,
             state_revision_changed=state_revision_changed,
             direct_rewrite=bool(_DIRECT_REWRITE.search(current_user_text())),
+            thin_review=thin_review,
             recent_calls=[
                 call_signature(trace.tool or "", trace.args)
                 for trace in traces
@@ -479,8 +469,36 @@ async def run_loop(
         )
         return finish_result("waiting_user")
 
+    async def ensure_thin_review() -> None:
+        nonlocal review_failed
+        if focus_doc is None or focus_doc.kind not in EXPERIENCE_KINDS:
+            return
+        items = []
+        for fact in focus_doc.facts:
+            if (fact.status != "active" or fact.id in thin_review
+                    or fact.slot not in {"responsibility", "action"}):
+                continue
+            judgment = judge_fact(focus_doc, fact)
+            if judgment.verdict != "band":
+                continue
+            items.append({"fact_id": fact.id, "slot": fact.slot,
+                          "statement": fact.statement,
+                          "quotes": fact_quotes(focus_doc, fact)})
+        if not items:
+            return
+        try:
+            llm_call = getattr(llm, "complete_json", None) or llm.decide
+            thin_review.update(await review_band(items, llm_call))
+        except Exception:
+            thin_review.update({item["fact_id"]: "thin" for item in items})
+            if not review_failed:
+                review_failed = True
+                sink.emit("warning", code="thickness_review_failed",
+                          message="具体度复核失败，本轮按笼统表述处理。")
+
     async def ask_model(note: str) -> tuple[StepDecision | None, int, int, int]:
         nonlocal decision_snapshot, decision_web_binding
+        await ensure_thin_review()
         decision_snapshot = capture_proposal_snapshot(
             ctx, focus_id, block_id=focus_doc.block_id if focus_doc else None, run_id=run_id)
         web = ctx.web_context
@@ -488,7 +506,8 @@ async def run_loop(
                                  'ids':[r['referenceId'] for r in web.get('references',[])]}
                                 if web.get('references') else None)
         user = assemble_context(
-            ctx, docs, phases, focus_id, session_goal=session_goal
+            ctx, docs, phases, focus_id, session_goal=session_goal,
+            overlay=thin_review,
         )
         if history:
             user += "\n\n## 本轮已执行\n" + "\n".join(history)

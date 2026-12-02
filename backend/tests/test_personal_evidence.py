@@ -23,7 +23,7 @@ class PersonalEvidenceTests(unittest.TestCase):
                 refs.append({'source_id': 'supplement', 'source_revision': 1, 'quote': supplement})
         doc = ExperienceDoc(experience_id='p1', seq=1, kind='project', title='构造项目', raw_text=before, block_id='p1', block_revision=1)
         doc.questions.append(Question(id='q1', slot='responsibility', text='你负责哪部分？', fingerprint='f', outcome='answered'))
-        doc.facts.append(Fact(id='effect-fact', slot='effect', statement='接口测试效率提高'))
+        doc.facts.append(Fact(id='effect-fact', slot='effect', statement='接口测试耗时从每人30分钟缩短到10分钟'))
         if memory:
             doc.facts.append(Fact(id='unbacked-fact', slot='result', statement='效率提升30%。'))
         state = GuardState(session=SessionContext(session=SessionInfo(session_id='test', experience_order=['p1']),

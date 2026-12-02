@@ -24,3 +24,7 @@ def build_route_prompt() -> str:
 
 def build_router_prompt() -> str:
     return _read("router")
+
+
+def build_thickness_review_prompt() -> str:
+    return _read("thickness_review")

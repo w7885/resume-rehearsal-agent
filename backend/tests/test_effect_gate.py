@@ -4,7 +4,9 @@ import unittest
 
 from app.agent.guard import EFFECT_EXHAUSTED_TEXT, GuardState, check
 from app.agent.loop import _fallback_question, run_loop
-from app.agent.memory import ExperienceDoc, Fact, Question, effect_state, save_experience
+from app.agent.memory import (
+    ExperienceDoc, Fact, Question, effect_answer_quotes, effect_state, save_experience,
+)
 from app.agent.ports import DraftBlock, SessionContext, SessionInfo, SourceText
 from app.agent.router import _is_decline
 from app.agent.schemas import AskStep, StepDecisionAdapter
@@ -49,12 +51,12 @@ def state(*, effect_state_value=None, direct=False, before=BEFORE):
         doc.declined.append('effect')
     elif effect_state_value == 'active':
         doc.facts.append(Fact(
-            id='f1', slot='effect', statement='接口测试效率提高',
+            id='f1', slot='effect', statement='接口测试耗时从每人30分钟缩短到10分钟',
             created_at='2026-01-01T00:00:00Z',
         ))
     elif effect_state_value == 'superseded':
         doc.facts.append(Fact(
-            id='f1', slot='effect', statement='接口测试效率提高',
+            id='f1', slot='effect', statement='接口测试耗时从每人30分钟缩短到10分钟',
             status='superseded', created_at='2026-01-01T00:00:00Z',
         ))
     return GuardState(
@@ -125,6 +127,21 @@ class EffectGuardTests(unittest.TestCase):
         self.assertEqual(result.violation.message, EFFECT_EXHAUSTED_TEXT)
         self.assertTrue(result.violation.retryable)
 
+    def test_other_slot_question_is_not_blocked_by_effect_cap(self):
+        guard = state(effect_state_value='absent')
+        step = AskStep(
+            action='ask_user', message='这部分大概涉及多大范围，比如多少人参与？',
+            slot='responsibility',
+        )
+        self.assertIsNone(check(step, guard).violation)
+
+    def test_absent_rewrite_can_keep_observable_result(self):
+        result = check(
+            decision(after='协助完成接口测试，筛出差异表达的候选基因，为后续验证确定目标基因。'),
+            state(effect_state_value='absent'),
+        )
+        self.assertIsNone(result.violation)
+
     def test_cn_filler_one_is_not_a_number(self):
         result = check(
             decision(after='协助完成一个博客系统的接口测试。'),
@@ -141,15 +158,50 @@ class EffectGuardTests(unittest.TestCase):
         self.assertTrue(result.violation.retryable)
 
 
+class EffectAnswerQuotesTests(unittest.TestCase):
+    def doc(self, *answers):
+        value = ExperienceDoc(
+            experience_id='p1', seq=1, kind='project', title='构造项目',
+            raw_text=BEFORE, block_id='p1', block_revision=1,
+        )
+        for index, (kind, quote) in enumerate(answers, start=1):
+            value.questions.append(Question(
+                id=f'q{index}', slot='effect', text='带来了哪些实际变化？',
+                fingerprint=f'f{index}', outcome='answered', answer_kind=kind,
+                answer_quote=quote,
+            ))
+        return value
+
+    def test_substantive_answers_are_returned(self):
+        value = self.doc(('answered', '筛出差异表达的候选基因'),
+                         ('answered', '确定了后续验证的基因'))
+        self.assertEqual(effect_answer_quotes(value),
+                         ['筛出差异表达的候选基因', '确定了后续验证的基因'])
+
+    def test_explicit_absence_wins(self):
+        value = self.doc(('answered', '筛出差异表达的候选基因'),
+                         ('absent', '没有实际效果'))
+        self.assertEqual(effect_answer_quotes(value), [])
+
+    def test_legacy_answers_are_ignored(self):
+        value = self.doc(('legacy', '帮小组筛基因'))
+        self.assertEqual(effect_answer_quotes(value), [])
+
+
 class EffectFallbackTests(unittest.TestCase):
     def doc(self, **kwargs):
         doc = ExperienceDoc(
             experience_id='p1', seq=1, kind='project', title='构造项目',
             raw_text=BEFORE, block_id='p1', block_revision=1,
         )
+        statement_by_slot = {
+            'responsibility': '负责问卷发放',
+            'context': '因为教务排课冲突而重新设计流程',
+            'action': '通过问卷收集了200份反馈',
+        }
         for slot in ('responsibility', 'context', 'action'):
             doc.facts.append(Fact(
-                id=f'f-{slot}', slot=slot, statement=f'{slot}已确认',
+                id=f'f-{slot}', slot=slot, statement=statement_by_slot[slot],
                 created_at='2026-01-01T00:00:00Z',
             ))
         if kwargs.get('effect') == 'followup':
@@ -161,7 +213,7 @@ class EffectFallbackTests(unittest.TestCase):
             doc.declined.append('effect')
         elif kwargs.get('effect') == 'active':
             doc.facts.append(Fact(
-                id='f-effect', slot='effect', statement='接口测试效率提高',
+                id='f-effect', slot='effect', statement='接口测试耗时从每人30分钟缩短到10分钟',
                 created_at='2026-01-01T00:00:00Z',
             ))
         return doc
@@ -268,7 +320,7 @@ class EffectStateTests(unittest.TestCase):
             ))
         if status is not None:
             doc.facts.append(Fact(
-                id='f1', slot='effect', statement='接口测试效率提高',
+                id='f1', slot='effect', statement='接口测试耗时从每人30分钟缩短到10分钟',
                 status=status, created_at='2026-01-01T00:00:00Z',
             ))
         return doc

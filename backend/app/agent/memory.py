@@ -17,6 +17,7 @@ from app.agent.ports import (
     Suggestion,
 )
 from app.agent.store import AgentStateStore
+from app.agent.thickness import Judgment, effective, elements_for, judge
 from app.resume_structure import SectionKind, section_kinds
 
 Slot = Literal[
@@ -237,6 +238,66 @@ def supported_experience_slots(
     return slots
 
 
+def fact_quotes(doc: ExperienceDoc, fact: Fact) -> list[str]:
+    """用户原话：事实引用、补充原句、对应回答；简历原文不算新依据。"""
+    quotes: list[str] = []
+    for ref in fact.source_refs:
+        if (ref.quote and not ref.source_id.startswith("external-")
+                and ref.quote not in (doc.raw_text or "")):
+            quotes.append(ref.quote)
+    supplement = doc.supplement_quotes.get(fact.message_id or "")
+    if supplement:
+        quotes.append(supplement)
+    for question in doc.questions:
+        if (fact.message_id and question.answer_message_id == fact.message_id
+                and question.answer_quote):
+            quotes.append(question.answer_quote)
+    return list(dict.fromkeys(quotes))
+
+
+def judge_fact(doc: ExperienceDoc, fact: Fact) -> Judgment:
+    return judge(fact.statement, fact.slot, fact_quotes(doc, fact))
+
+
+def thin_fact(doc: ExperienceDoc, fact: Fact) -> bool:
+    return judge_fact(doc, fact).verdict == "thin"
+
+
+def slot_only_thin(doc: ExperienceDoc, slot: Slot, overlay: dict[str, str] | None = None) -> bool:
+    active = [f for f in doc.facts if f.slot == slot and f.status == "active"]
+    return bool(active) and all(
+        effective(judge_fact(doc, f), f.id, overlay) == "thin" for f in active)
+
+
+def slot_covered(
+    doc: ExperienceDoc, slot: Slot, *, overlay: dict[str, str] | None = None,
+    source_texts: dict[str, str] | None = None,
+    source_kinds: dict[str, str] | None = None,
+) -> bool:
+    active = [f for f in doc.facts if f.slot == slot and f.status == "active"]
+    if any(effective(judge_fact(doc, f), f.id, overlay) != "thin" for f in active):
+        return True
+    if slot == "effect":
+        return False  # 原文效果只是待核对线索
+    return slot in supported_experience_slots(
+        doc, source_texts=source_texts, source_kinds=source_kinds)
+
+
+def slot_gaps(
+    doc: ExperienceDoc, slot: Slot, *, overlay: dict[str, str] | None = None
+) -> list[str]:
+    active = [f for f in doc.facts if f.slot == slot and f.status == "active"]
+    if not active:
+        return list(elements_for(slot))
+    missing: set[str] = set()
+    for fact in active:
+        judgment = judge_fact(doc, fact)
+        if effective(judgment, fact.id, overlay) != "thin":
+            continue
+        missing |= judgment.missing
+    return [element for element in elements_for(slot) if element in missing]
+
+
 TERSE_ANSWER_LENGTH = 12
 
 
@@ -250,15 +311,17 @@ def terse_answer(question: Question) -> bool:
 
 def effect_state(doc: ExperienceDoc) -> Literal["confirmed", "followup", "absent", "missing"]:
     stop = _last_effect_denial(doc)
+    active_effect = [
+        fact for fact in doc.facts
+        if fact.slot == "effect" and fact.status == "active"
+    ]
     if stop is not None:
-        if any(f.slot == 'effect' and f.status == 'active' and _fact_after_stop(f, stop)
-               for f in doc.facts):
+        if any(_fact_after_stop(f, stop) and judge_fact(doc, f).verdict != "thin"
+               for f in active_effect):
             return 'confirmed'
         return 'absent'
-    # 只有事实记忆里的效果才算用户确认；原文里的效果数字只是待核对线索。
-    if any(
-        fact.slot == "effect" and fact.status == "active" for fact in doc.facts
-    ):
+    # 只有事实记忆里的厚效果才算用户确认；原文里的效果数字只是待核对线索。
+    if any(judge_fact(doc, f).verdict != "thin" for f in active_effect):
         return "confirmed"
     settled = [
         question
@@ -269,14 +332,22 @@ def effect_state(doc: ExperienceDoc) -> Literal["confirmed", "followup", "absent
     if any(question.answer_kind in {'absent', 'refused'} for question in settled):
         return 'absent'
     if len(settled) >= 2:
-        # 第二个回答只有“收到一条反馈”这类短句时，再给一次具体化追问；
-        # 第三次仍短则收口，避免无限追问。
-        if len(settled) < 3 and terse_answer(settled[-1]):
-            return "followup"
         return "absent"
     if len(settled) == 1:
         return "followup"
     return "missing"
+
+
+def effect_answer_quotes(doc: ExperienceDoc) -> list[str]:
+    """用户对效果问题的有内容原话；明确否认或拒答时返回空。"""
+    settled = [q for q in doc.questions
+               if q.slot == "effect" and q.outcome in ("answered", "declined")]
+    if any(q.answer_kind in {"absent", "refused"} for q in settled):
+        return []
+    quotes = [q.answer_quote.strip() for q in settled
+              if q.answer_kind in {"answered", "partial"}
+              and (q.answer_quote or "").strip()]
+    return list(dict.fromkeys(quotes))
 
 
 def derive_phase(doc: ExperienceDoc, sug: Suggestion | None) -> Phase:

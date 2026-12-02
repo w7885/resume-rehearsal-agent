@@ -52,9 +52,94 @@ _EFFECT_FOLLOWUP_GUIDES = (
     "可说少做的一步或一条实际反馈；没有就说没有。",
     "举一个具体变化，比如少做一步或收到一条反馈；没有就照实说。",
 )
-_EFFECT_DETAIL = ("收到反馈后，你具体改了什么？"
-                  "比如改了哪一步或删掉了什么；没有改动也可以照实说。")
 _TECH_DETAIL_GUIDE = "说清它对应哪项工作或环节，不用展开细节。"
+
+_GAP_TEMPLATES = {
+    ("responsibility", "SCOPE"): "这段里你本人具体负责哪一部分？说清范围就行。",
+    ("responsibility", "SCALE"): "这部分大概涉及多大范围，比如多少人参与？",
+    ("action", "METHOD"): "你具体是怎么做的？说一下步骤或用的方法。",
+    ("action", "STEP"): "你具体是怎么做的？说一下步骤或用的方法。",
+    ("action", "OBJECT"): "当时处理的具体是什么内容？",
+    ("action", "QUANTITY"): "这个环节大概涉及多少量？",
+    ("effect", "BASELINE"): "这个变化是和之前什么情况相比得出的？",
+    ("effect", "DELTA"): "具体变化到什么程度？",
+    ("effect", "OBSERVABLE"): "有没有能观察到的变化，比如数量或反馈？",
+    ("context", "PROBLEM"): "这件事是为了解决什么问题或完成什么目标？",
+    ("evidence", "MATERIAL"): "这个结论有材料能对上吗，比如问卷、记录或报告？",
+    ("evidence", "OBJECT"): "这个结论对应的具体对象或数量是什么？",
+    ("tech", "TOOL"): "你用的具体是什么工具或方法？",
+    ("result", "DELIVERY"): "最后交付到了哪一步，是完成、提交还是已经上线？",
+    ("result", "OBJECT"): "最后交付的具体是什么？",
+}
+
+
+def gap_template(slot, element):
+    return _GAP_TEMPLATES.get((slot, element))
+
+
+def question_candidates(doc, *, overlay=None, source_texts=None, source_kinds=None):
+    """Ordered (text, slot) fallbacks; callers try them until the guard passes."""
+    from app.agent.guard import MAX_SLOT_FOLLOWUPS
+    from app.agent.memory import (
+        effect_state, followup_count, judge_fact, slot_covered, slot_gaps,
+        slot_only_thin,
+    )
+
+    candidates = []
+    slot = detail_slot(doc)
+    if slot:
+        candidates.append((detail_question(doc, slot), slot))
+
+    effect = effect_state(doc)
+    thin_effect = any(
+        f.slot == "effect" and f.status == "active" and judge_fact(doc, f).verdict == "thin"
+        for f in doc.facts
+    )
+    if effect == "followup":
+        gaps = slot_gaps(doc, "effect", overlay=overlay) if thin_effect else []
+        if gaps and gap_template("effect", gaps[0]):
+            candidates.append((gap_template("effect", gaps[0]), "effect"))
+        candidates.append((guided_question(
+            doc, "effect", effect_followup=True,
+            variant=next_guide_variant(doc, "effect")), "effect"))
+
+    answered_slots = {
+        q.slot for q in doc.questions if q.outcome in {"answered", "declined"}
+    }
+    for slot in _SLOT_ORDER:
+        if slot in doc.declined:
+            continue
+        if slot == "effect":
+            if effect in {"absent", "confirmed"}:
+                continue
+            if effect == "followup":
+                continue  # 已经放在最前面
+            gaps = slot_gaps(doc, "effect", overlay=overlay) if thin_effect else []
+            if gaps and gap_template("effect", gaps[0]):
+                candidates.append((gap_template("effect", gaps[0]), "effect"))
+            else:
+                candidates.append((guided_question(
+                    doc, "effect", variant=next_guide_variant(doc, "effect")), "effect"))
+            continue
+        if slot_covered(doc, slot, overlay=overlay,
+                        source_texts=source_texts, source_kinds=source_kinds):
+            continue
+        if slot in {"responsibility", "action"}:
+            if followup_count(doc, slot) >= MAX_SLOT_FOLLOWUPS:
+                continue
+            thin_only = slot_only_thin(doc, slot, overlay)
+            if slot in answered_slots and not thin_only:
+                continue
+            if thin_only:
+                gaps = slot_gaps(doc, slot, overlay=overlay)
+                if gaps and gap_template(slot, gaps[0]):
+                    candidates.append((gap_template(slot, gaps[0]), slot))
+                    continue
+        elif slot in answered_slots:
+            continue
+        candidates.append((guided_question(
+            doc, slot, variant=next_guide_variant(doc, slot)), slot))
+    return candidates
 
 
 def _last_settled(doc):
@@ -107,16 +192,6 @@ def detail_question(doc, slot):
             if len(text) <= MAX_QUESTION_LENGTH:
                 return text
     return guided_question(doc, slot, variant=next_guide_variant(doc, slot))
-
-
-def needs_effect_detail(doc):
-    """反馈类短答缺具体变化时，再问一次“改了什么”。"""
-    settled = [q for q in doc.questions if q.slot == "effect"
-               and q.outcome in {"answered", "declined"}]
-    if not settled or len(settled) > 2:
-        return False
-    last = settled[-1]
-    return terse_answer(last) and "反馈" in (last.answer_quote or "")
 
 
 def next_guide_variant(doc, slot):

@@ -142,11 +142,11 @@ class DiagnosisTests(unittest.TestCase):
     def test_later_personal_effect_can_resume_after_explicit_absence(self):
         value = answer('没有实际效果')
         value.questions[0].answered_at = '2026-01-01T00:00:00+00:00'
-        value.facts.append(Fact(id='new-effect', slot='effect', statement='查询耗时缩短到3分钟',
+        value.facts.append(Fact(id='new-effect', slot='effect', statement='查询耗时从10分钟缩短到3分钟',
                                 created_at='2026-01-02T00:00:00+00:00',
-                                source_refs=[SourceRef(source_id='new', quote='查询耗时缩短到3分钟')]))
+                                source_refs=[SourceRef(source_id='new', quote='查询耗时从10分钟缩短到3分钟')]))
         self.assertEqual(effect_state(value), 'confirmed')
-        self.assertIn('effect', supported_experience_slots(value, source_texts={'new':'查询耗时缩短到3分钟'}, source_kinds={'new':'supplement'}))
+        self.assertIn('effect', supported_experience_slots(value, source_texts={'new':'查询耗时从10分钟缩短到3分钟'}, source_kinds={'new':'supplement'}))
 
     def test_refusal_stops_questions_without_retracting_original_effect(self):
         value = doc('我负责查询模块；实现姓名查询；将耗时缩短到3分钟。')
@@ -218,7 +218,7 @@ class RouterAnswerTests(unittest.TestCase):
                 self.assertEqual(effect_state(value), expected_state)
                 self.assertFalse(any(e.type == 'error' for e in events))
 
-    def test_terse_feedback_answer_gets_one_more_concrete_question(self):
+    def test_second_feedback_answer_closes_effect_followup(self):
         value = doc('负责学生信息管理系统。')
         value.questions.append(Question(
             id='q1', slot='effect', text='带来了哪些实际变化？', fingerprint='f1',
@@ -227,18 +227,8 @@ class RouterAnswerTests(unittest.TestCase):
         value.questions.append(Question(
             id='q2', slot='effect', text='除了使用情况，实际带来了什么变化？', fingerprint='f2',
             outcome='answered', answer_kind='answered', answer_quote='收到一条反馈'))
-        self.assertEqual(effect_state(value), 'followup')
-        question, slot = _fallback_question(value)
-        self.assertEqual(slot, 'effect')
-        self.assertIn('收到反馈后', question)
-        state = GuardState(
-            session=SessionContext(session=SessionInfo(session_id='offline')),
-            focus_doc=value, anchor_text=value.raw_text,
-        )
-        self.assertIsNone(
-            check(AskStep(action='ask_user', message=question, slot=slot), state).violation,
-            question,
-        )
+        self.assertEqual(effect_state(value), 'absent')
+        self.assertNotEqual(_fallback_question(value)[1], 'effect')
 
     def test_third_effect_answer_closes_the_followup(self):
         value = doc('负责学生信息管理系统。')

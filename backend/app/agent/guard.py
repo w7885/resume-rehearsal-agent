@@ -10,9 +10,12 @@ from app.agent.memory import (
     ExperienceDoc,
     effect_state,
     followup_count,
+    judge_fact,
     question_fingerprint,
     question_similarity,
     requirement_reopen_allowed,
+    slot_covered,
+    slot_only_thin,
     supported_experience_slots,
 )
 from app.agent.ports import SessionContext
@@ -24,7 +27,7 @@ from app.agent.schemas import (
     ToolStep,
 )
 from app.agent.tools import TOOL_SPECS, parse_args
-from app.agent.questions import MAX_QUESTION_LENGTH, needs_detail, needs_effect_detail
+from app.agent.questions import MAX_QUESTION_LENGTH, needs_detail
 from app.agent.section_policy import EXPERIENCE_KINDS
 from app.agent.claim_text import claim_comparison_text
 
@@ -251,6 +254,7 @@ class GuardState:
     state_revision_changed: bool = False
     recent_calls: list[str] = field(default_factory=list)
     direct_rewrite: bool = False
+    thin_review: dict[str, str] = field(default_factory=dict)
 
 
 def call_signature(tool: str, args: dict) -> str:
@@ -470,6 +474,36 @@ def _evidence_gate(
     return GuardResult(gaps=gaps)
 
 
+def _thin_slot(state: GuardState, slot: str) -> bool:
+    doc = state.focus_doc
+    return bool(
+        doc is not None
+        and slot_only_thin(doc, slot, state.thin_review)
+        and not slot_covered(doc, slot, overlay=state.thin_review,
+                             source_texts=state.source_texts,
+                             source_kinds=state.source_kinds)
+        and followup_count(doc, slot) < MAX_SLOT_FOLLOWUPS
+        and slot not in doc.declined
+    )
+
+
+def _thin_pending(state: GuardState) -> bool:
+    doc = state.focus_doc
+    if doc is None or doc.kind not in EXPERIENCE_KINDS:
+        return False
+    if doc.skipped or state.direct_rewrite:
+        return False
+    if doc.no_fact_streak >= 2 or doc.round >= MAX_ROUNDS:
+        return False  # ask 已被拦，finish 必须放行
+    if any(_thin_slot(state, slot) for slot in ("responsibility", "action")):
+        return True
+    thin_effect = any(
+        f.slot == "effect" and f.status == "active" and judge_fact(doc, f).verdict == "thin"
+        for f in doc.facts
+    )
+    return thin_effect and effect_state(doc) in {"missing", "followup"}
+
+
 def check(decision: StepDecision, state: GuardState) -> GuardResult:
     if state.state_revision_changed:
         return GuardResult(
@@ -481,6 +515,9 @@ def check(decision: StepDecision, state: GuardState) -> GuardResult:
         )
 
     if isinstance(decision, FinishStep):
+        if decision.outcome == "completed" and _thin_pending(state):
+            return GuardResult(violation=Violation(
+                "thin_core_slot", "还有核心维度只有笼统表述，先追问一次再结束。", True))
         return GuardResult()
 
     if isinstance(decision, AskStep):
@@ -499,13 +536,16 @@ def check(decision: StepDecision, state: GuardState) -> GuardResult:
             return GuardResult(
                 violation=Violation("round_limit", "已达到轮次上限", False)
             )
-        if state.focus_doc is not None and state.focus_doc.kind in EXPERIENCE_KINDS and effect_state(state.focus_doc) != "confirmed":
+        if (state.focus_doc is not None
+                and state.focus_doc.kind in EXPERIENCE_KINDS
+                and decision.slot == "effect"
+                and effect_state(state.focus_doc) != "confirmed"):
             effect_questions = sum(
                 1
                 for question in state.focus_doc.questions
                 if question.slot == "effect"
             )
-            if effect_questions >= 2 and not needs_effect_detail(state.focus_doc):
+            if effect_questions >= 2:
                 return GuardResult(
                     violation=Violation(
                         "effect_exhausted", EFFECT_EXHAUSTED_TEXT, True
@@ -631,6 +671,14 @@ def check(decision: StepDecision, state: GuardState) -> GuardResult:
                             True,
                         )
                     )
+            for slot in ("responsibility", "action"):
+                if (_thin_slot(state, slot)
+                        and not state.direct_rewrite):
+                    return GuardResult(violation=Violation(
+                        "thin_core_slot",
+                        "这个维度只有笼统表述，先追问一次具体内容。",
+                        True,
+                    ))
         return _evidence_gate(args, state)
 
     return GuardResult()
