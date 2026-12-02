@@ -165,7 +165,9 @@ class DraftActionsTests(unittest.TestCase):
         blocks = self.draft()["blocks"]
         self.assertEqual(blocks[0], before[0])
         self.assertEqual(blocks[2], before[2])
-        self.assertNotEqual(blocks[1]["blockId"], before[1]["blockId"])
+        # 原位改字沿用段落身份，仅升版本；新正文不继承旧证据。
+        self.assertEqual(blocks[1]["blockId"], before[1]["blockId"])
+        self.assertEqual(blocks[1]["blockRevision"], before[1]["blockRevision"] + 1)
         self.assertEqual(blocks[1]["sourceRefs"], [])
         self.assert_error(self.decide(affected, old_payload), 409, "stale_state")
         self.assert_error(self.decide(affected, self.decision_payload(affected, request_id="fresh-version")), 409, "stale_state")
