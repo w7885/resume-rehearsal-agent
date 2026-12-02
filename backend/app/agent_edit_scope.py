@@ -52,12 +52,26 @@ def project_blocks(repo, context):
 def resolve_scope(repo, context):
     """None means unrestricted; an empty set means the requested project is ambiguous."""
     with repo._operation(context) as (connection, session):
-        rows = connection.execute("SELECT content FROM messages WHERE session_id=? AND role='user' AND use_status='active' AND resume_generation=? ORDER BY rowid DESC", (context.session_id, session['current_resume_generation'])).fetchall()
-    projects = None
+        rows = connection.execute(
+            "SELECT m.content, b.text AS provided FROM messages m LEFT JOIN source_blocks b "
+            "ON b.session_id=m.session_id AND b.message_id=m.message_id AND b.use_status='active' "
+            "AND b.role IN ('resume','jd','supplement') "
+            "WHERE m.session_id=? AND m.role='user' AND m.use_status='active' AND m.resume_generation=? "
+            "ORDER BY m.rowid DESC", (context.session_id, session['current_resume_generation'])).fetchall()
+    # 聊天中粘贴并被采纳的原文（简历/JD/补充材料）不是修改指令：先剔除已采纳的正文范围。
+    # 同一消息里正文之后的指令句仍然参与判断；附件来源没有 message_id，不经过这里。
+    provided = {}
     for row in rows:
+        provided.setdefault(row['content'], []).append(row['provided'])
+    projects = None
+    for message, bodies in provided.items():
+        content = message
+        for body in bodies:
+            if body and body.strip() and body in content:
+                content = content.replace(body, '\n')
         # Only line-level requests count. A resume sentence mentioning a project is not authority.
         lines = []
-        for line in row['content'].splitlines():
+        for line in content.splitlines():
             if re.search(r'如果|假如|是否|例如|比如|他说|她说|[“”「」"?？]', line):
                 continue
             lines.extend(re.split(r'[，,。；;！!]', line))

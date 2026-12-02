@@ -5,11 +5,17 @@ import unittest
 from unittest.mock import patch
 
 from app import db
-from app.repository import Repository, RepositoryError
+from app.agent_edit_scope import resolve_scope
+from app.repository import Repository, RepositoryError, RequestContext
 import test_agent_integration
 
 
 RESUME = '# 测试简历\n\n项目经历：整理反馈，协助测试。'
+# 粘贴正文中独立成行的小节标题（与真实简历一致）不能被当成修改指令。
+SECTIONED = ('基本信息\n姓名：吴予桐\n求职意向：销售代表\n'
+             '教育背景\n2022.09-2026.07 上海财经大学 本科\n'
+             '项目经历\n2025.03-2025.12 校园品牌推广项目 负责人\n- 设计并发放500份问卷。\n'
+             '自我评价\n数据敏感型营销人。\n')
 
 
 class TextClient(test_agent_integration.FakeClient):
@@ -32,6 +38,20 @@ class TextClient(test_agent_integration.FakeClient):
         else:
             return await super().complete_json(system=system, user=user, run_id=run_id)
         return SimpleNamespace(data=data)
+
+
+class SectionedClient(TextClient):
+    """粘贴正文带独立小节标题时，候选仍指向同一条已保存消息。"""
+
+    async def complete_json(self, *, system, user, run_id='test'):
+        if system.startswith('识别用户是否提供'):
+            value = json.loads(user)
+            matches = [m for m in value['messages'] if m['content'] == SECTIONED]
+            lines = [line for line in SECTIONED.splitlines() if line.strip()]
+            data = {'status': 'candidate', 'messageId': matches[0]['messageId'],
+                    'resumeStart': lines[0], 'resumeEnd': lines[-1]} if matches else {'status': 'none'}
+            return SimpleNamespace(data=data)
+        return await super().complete_json(system=system, user=user, run_id=run_id)
 
 
 class TextIntakeTests(unittest.TestCase):
@@ -87,6 +107,26 @@ class TextIntakeTests(unittest.TestCase):
         self.analyze(session, answer, 'replay-confirm')
         self.assertEqual(len(self.host.test_calls), calls)
         self.assertEqual(self.count('source_blocks'), source_count)
+
+    def test_pasted_section_headings_do_not_become_edit_scope(self):
+        self.host = self.app.state.agent_host
+        self.host.client_factory = lambda runtime, budget: SectionedClient(runtime)
+        self.host.test_calls = []
+        self.host.test_choice = 'confirm'
+        self.host.test_target = None
+        session = self.chat()
+        user = self.send(session, SECTIONED)
+        self.analyze(session, user)
+        self.confirm(session)
+        repo = self.app.state.business_service.repository
+        context = RequestContext(session['sessionId'])
+        blocks = repo.get_draft(context)['blocks']
+        self.assertTrue(any(b['markdown'].startswith('2025.03-2025.12 校园品牌推广项目') for b in blocks))
+        # 正文里的“自我评价”标题不是范围指令：默认应不限范围，从第一个项目段开始。
+        self.assertIsNone(resolve_scope(repo, context))
+        summary = next(b for b in blocks if b['markdown'].startswith('自我评价'))
+        self.send(session, '请只修改自我评价，写得简洁些', request_id='scope-summary')
+        self.assertEqual(resolve_scope(repo, context), {summary['blockId']})
 
     def test_pending_image_does_not_hide_pasted_resume(self):
         session, user = self.prepared()
