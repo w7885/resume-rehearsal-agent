@@ -536,7 +536,10 @@ def check(decision: StepDecision, state: GuardState) -> GuardResult:
             return GuardResult(
                 violation=Violation("round_limit", "已达到轮次上限", False)
             )
-        if state.focus_doc is not None and state.focus_doc.kind in EXPERIENCE_KINDS and effect_state(state.focus_doc) != "confirmed":
+        if (state.focus_doc is not None
+                and state.focus_doc.kind in EXPERIENCE_KINDS
+                and decision.slot == "effect"
+                and effect_state(state.focus_doc) != "confirmed"):
             effect_questions = sum(
                 1
                 for question in state.focus_doc.questions

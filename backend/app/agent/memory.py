@@ -338,6 +338,18 @@ def effect_state(doc: ExperienceDoc) -> Literal["confirmed", "followup", "absent
     return "missing"
 
 
+def effect_answer_quotes(doc: ExperienceDoc) -> list[str]:
+    """用户对效果问题的有内容原话；明确否认或拒答时返回空。"""
+    settled = [q for q in doc.questions
+               if q.slot == "effect" and q.outcome in ("answered", "declined")]
+    if any(q.answer_kind in {"absent", "refused"} for q in settled):
+        return []
+    quotes = [q.answer_quote.strip() for q in settled
+              if q.answer_kind in {"answered", "partial"}
+              and (q.answer_quote or "").strip()]
+    return list(dict.fromkeys(quotes))
+
+
 def derive_phase(doc: ExperienceDoc, sug: Suggestion | None) -> Phase:
     if doc.skipped:
         return "skipped"

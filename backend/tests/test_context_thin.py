@@ -57,6 +57,35 @@ class FactSuffixTests(unittest.TestCase):
         self.assertIn('从80万', text)
 
 
+class PartialEffectTests(unittest.TestCase):
+    def answers(self, *rows):
+        return [Question(id=f'q{i}', slot='effect', text='带来了哪些实际变化？',
+                         fingerprint=f'q{i}', outcome='answered',
+                         answer_kind=kind, answer_quote=quote)
+                for i, (kind, quote) in enumerate(rows, start=1)]
+
+    def test_qualitative_answers_are_listed_as_writable(self):
+        text = context(doc(questions=self.answers(
+            ('answered', '帮小组筛出差异表达的候选基因'),
+            ('answered', '确定了后续验证的基因'))))
+        self.assertIn('筛出差异表达的候选基因', text)
+        self.assertIn('可照实写', text)
+        self.assertNotIn('用户已明确没有或拒绝确认实际效果', text)
+
+    def test_explicit_denial_keeps_the_old_copy(self):
+        text = context(doc(questions=self.answers(
+            ('answered', '帮小组筛出差异表达的候选基因'),
+            ('absent', '没有实际效果'))))
+        self.assertIn('用户已明确没有或拒绝确认实际效果', text)
+        self.assertNotIn('可照实写', text)
+
+    def test_exhausted_effect_is_not_a_pending_gap(self):
+        text = context(doc(fact('effect', '销售额提升40%'), questions=self.answers(
+            ('answered', '筛出差异表达的候选基因'),
+            ('answered', '确定了后续验证的基因'))))
+        self.assertNotIn('## 待细化事实', text)
+
+
 class BlockTests(unittest.TestCase):
     def test_thin_block_lists_only_core_slots_with_a_template(self):
         text = context(doc(fact('effect', '销售额提升40%')))

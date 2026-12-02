@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from app.agent.memory import (
-    ExperienceDoc, Slot, effective, effect_state, judge_fact,
+    ExperienceDoc, Slot, effective, effect_answer_quotes, effect_state, judge_fact,
     supported_experience_slots,
 )
 from app.agent.ports import Phase, SessionContext
@@ -85,8 +85,11 @@ def _facts_block(doc: ExperienceDoc, *, overlay=None) -> str:
 
 def _thin_block(doc: ExperienceDoc, *, overlay=None) -> str:
     lines = []
+    exhausted = effect_state(doc) == "absent"
     for fact in doc.facts:
         if fact.status != "active" or fact.slot not in _FACT_GAPS:
+            continue
+        if exhausted and fact.slot == "effect":
             continue
         judgment = judge_fact(doc, fact)
         if effective(judgment, fact.id, overlay) != "thin":
@@ -144,6 +147,13 @@ def _effect_block(doc: ExperienceDoc) -> str:
     if state == "followup":
         return "仍缺对比基线或具体变化：本轮先追问一次，不能改写"
     if state == "absent":
+        quotes = effect_answer_quotes(doc)
+        if quotes:
+            lines = ["用户已给出可观察的定性结果（没有数字或前后对比）："]
+            lines += [f"- 「{_clip(' '.join(q.split()), 120)}」" for q in quotes[-3:]]
+            lines.append("可照实写这些可观察结果，不要新增数值、百分比、对比"
+                         "或“提升/优化”类结论；不再追问效果")
+            return "\n".join(lines)
         return "用户已明确没有或拒绝确认实际效果：不再追问，不新增效果结论；原文已有表述可原样保留"
     if 'effect' in supported_experience_slots(doc):
         return "原文有成效表述但未经用户确认：先引用原文问一次是否属实或具体变化，确认后才能写效果结论"
