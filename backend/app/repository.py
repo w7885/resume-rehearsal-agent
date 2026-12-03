@@ -215,6 +215,7 @@ class Repository:
         return {"messageId": row["message_id"], "sessionId": row["session_id"], "role": row["role"],
                 "content": row["content"], "createdAt": row["created_at"], "kind": row["kind"],
                 "replyToMessageId":row['reply_to_message_id'] if 'reply_to_message_id' in row.keys() else None,
+                "quotedMessageId":row['quoted_message_id'] if 'quoted_message_id' in row.keys() else None,
                 "savedBeforeRevision":row['saved_before_revision'] if 'saved_before_revision' in row.keys() else None,
                 "savedAfterRevision":row['saved_after_revision'] if 'saved_after_revision' in row.keys() else None}
 

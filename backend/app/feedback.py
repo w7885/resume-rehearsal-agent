@@ -1,4 +1,5 @@
 """Authenticated feedback and administrator handling."""
+import json
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -28,6 +29,7 @@ class FeedbackInput(InputModel):
     submissionId: str = Field(min_length=36, max_length=36)
     category: Category
     description: str = Field(max_length=2000)
+    messageContext: 'MessageFeedbackContext | None' = None
 
     @field_validator('submissionId')
     @classmethod
@@ -41,6 +43,15 @@ class FeedbackInput(InputModel):
         if not value:
             raise ValueError('Feedback description is required')
         return value
+
+
+class MessageFeedbackContext(InputModel):
+    sessionId: str = Field(min_length=1, max_length=128)
+    messageId: str = Field(min_length=1, max_length=128)
+    rating: Literal['good', 'bad']
+
+
+FeedbackInput.model_rebuild()
 
 
 class FeedbackUpdate(InputModel):
@@ -64,7 +75,7 @@ def result(data, status=200):
 
 def detail(connection, feedback_id):
     row = connection.execute(
-        '''SELECT id, category, description, status, note, revision, created_at, submitter_email
+        '''SELECT id, category, description, status, note, revision, created_at, submitter_email, message_context_json
            FROM user_feedback WHERE id=?''', (feedback_id,),
     ).fetchone()
     if row is None:
@@ -78,6 +89,7 @@ def detail(connection, feedback_id):
         'id': str(row['id']), 'category': row['category'], 'description': row['description'],
         'status': row['status'], 'note': row['note'], 'revision': row['revision'],
         'createdAt': row['created_at'].isoformat(), 'submitterEmail': row['submitter_email'],
+        'messageContext': json.loads(row['message_context_json']) if row['message_context_json'] else None,
         'history': [
             {'actorId': str(entry[0]), 'oldStatus': entry[1], 'newStatus': entry[2],
              'note': entry[3], 'changedAt': entry[4].isoformat()} for entry in history
@@ -93,17 +105,33 @@ def submit_feedback(request: Request, body: FeedbackInput):
     actor = current_identity.get()
     feedback_id = str(body.submissionId)
     with database(path) as connection, transaction(connection):
+        existing = connection.execute('SELECT submitter_id,category,description,message_context_json FROM user_feedback WHERE id=?', (feedback_id,)).fetchone()
+        context = body.messageContext.model_dump() if body.messageContext else None
+        if existing:
+            stored = json.loads(existing['message_context_json']) if existing['message_context_json'] else None
+            original = {key: stored[key] for key in ('sessionId','messageId','rating')} if stored else None
+            if (str(existing['submitter_id']) != actor.id or existing['category'] != body.category
+                    or existing['description'] != body.description or original != context):
+                return error_response('feedback_conflict', '反馈提交已冲突，请重新打开表单。', 409)
+            return result({'id': feedback_id}, 201)
+        if context:
+            message = connection.execute('''SELECT m.content FROM messages m JOIN sessions s ON s.session_id=m.session_id
+                WHERE m.session_id=? AND m.message_id=? AND m.role='assistant' AND s.owner_user_id=?''',
+                (context['sessionId'],context['messageId'],actor.id)).fetchone()
+            if message is None:
+                return error_response('feedback_message_missing', '无法反馈这条回复，请确认会话仍然存在。', 404)
+            context['content'] = message['content']
         inserted = connection.execute(
-            '''INSERT INTO user_feedback (id, submitter_id, submitter_email, category, description)
-               VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING''',
-            (feedback_id, actor.id, actor.email, body.category, body.description),
+            '''INSERT INTO user_feedback (id, submitter_id, submitter_email, category, description,message_context_json)
+               VALUES (?, ?, ?, ?, ?,?) ON CONFLICT (id) DO NOTHING''',
+            (feedback_id, actor.id, actor.email, body.category, body.description,json.dumps(context,ensure_ascii=False) if context else None),
         )
         if not inserted.rowcount:
             existing = connection.execute(
                 'SELECT submitter_id, category, description FROM user_feedback WHERE id=?', (feedback_id,),
             ).fetchone()
             if (existing is None or str(existing[0]) != actor.id
-                    or existing[1] != body.category or existing[2] != body.description):
+                    or existing[1] != body.category or existing[2] != body.description or context is not None):
                 return error_response('feedback_conflict', '反馈提交已冲突，请重新打开表单。', 409)
     return result({'id': feedback_id}, 201)
 

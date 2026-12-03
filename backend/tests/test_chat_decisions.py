@@ -300,7 +300,9 @@ class ChatDecisionTests(unittest.TestCase):
                 connection.execute("INSERT INTO messages(message_id,session_id,role,content) VALUES ('m','s','user','原话')")
             before = dict(connection.execute('SELECT * FROM messages').fetchone())
             db.initialize_database(connection)
-            self.assertEqual(dict(connection.execute('SELECT * FROM messages').fetchone()), before)
+            after = dict(connection.execute('SELECT * FROM messages').fetchone())
+            self.assertIsNone(after.pop('quoted_message_id'))
+            self.assertEqual(after, before)
             self.assertEqual(connection.execute('SELECT count(*) FROM chat_decision_resolutions').fetchone()[0], 0)
 
     def test_clarification_creates_fresh_prompt_then_new_user_turn_can_choose(self):

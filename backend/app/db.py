@@ -30,6 +30,7 @@ MIGRATIONS = (
     (14, Path(__file__).with_name("migrations") / "014_web_request_budget.sql"),
     (15, Path(__file__).with_name("migrations") / "015_external_assessments.sql"),
     (16, Path(__file__).with_name("migrations") / "016_session_owner.sql"),
+    (17, Path(__file__).with_name("migrations") / "017_message_quote.sql"),
 )
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 

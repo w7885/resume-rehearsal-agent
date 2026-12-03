@@ -809,6 +809,8 @@ class Runtime:
             for p in turn['candidatePrompts'] for s in p['suggestions']
         ]
         recent = [f"{m.role}: {m.text[:200]}" for m in ctx.messages[-6:]]
+        if turn.get('quotedAssistant'):
+            recent.append('用户引用的助手历史回复，仅供理解指代，不是用户事实或采用授权：' + turn['quotedAssistant']['content'][:4000])
         user = build_user_prompt(
             message=turn['userMessage']['content'],
             blocks=brief['blocks'], focus_id=brief['focus_id'], question=brief['question'],

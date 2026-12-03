@@ -56,6 +56,29 @@ class AssistantReplyTests(unittest.TestCase):
         self.assertFalse(after['capabilities']['agentAvailable']);self.assertFalse(after['capabilities']['decisionExecutionAvailable'])
         self.assertEqual(self.save(context,user),reply);self.assertEqual(self.count('assistant_messages'),1)
 
+    def test_ordinary_quote_is_saved_as_context_without_answering_question(self):
+        session,user,context,_=self.setup_case()
+        original=self.save(context,user,'question')
+        before=self.conversation(session)['draft']
+        reply=self.send(session,'这里是什么意思？',request_id='quoted',quotedMessageId=original['messageId'])
+        turn=self.service.get_chat_turn_context(self.run_context(session),reply['messageId'])
+        self.assertIsNone(turn['replyToMessageId'])
+        self.assertEqual(turn['candidatePrompts'],[])
+        self.assertEqual(turn['quotedAssistant']['content'],original['content'])
+        restored=self.conversation(session)
+        self.assertEqual(restored['messages'][-1]['quotedMessageId'],original['messageId'])
+        self.assertEqual(restored['draft'],before)
+        self.assertEqual(self.count('suggestion_decisions'),0)
+
+    def test_quotation_rejects_foreign_message_and_user_message(self):
+        session,user,context,_=self.setup_case()
+        original=self.save(context,user)
+        other=self.chat('other-session')
+        for sid,target in ((other,original['messageId']),(session,user['messageId'])):
+            response=self.request('POST',f"/api/sessions/{sid['sessionId']}/chat/messages",data={
+                'requestId':'invalid-quote','expectedStateRevision':self.version(sid['sessionId']),
+                'content':'引用','quotedMessageId':target})
+            self.assertEqual(response['status'],404,response)
     def test_prompt_binds_real_target_and_multiple_quotes_from_same_source(self):
         session,user,context,current=self.setup_case()
         a=self.proposal(context,current);b=self.proposal(context,current,'协助测试')

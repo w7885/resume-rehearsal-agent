@@ -119,6 +119,7 @@ function FeedbackEditor({ id, onDenied, onBack }: { id: string; onDenied: () => 
       <p>{categories[detail.category]} · {formatDate.format(new Date(detail.createdAt))}</p>
       <p>提交者邮箱：{detail.submitterEmail}</p>
       <p className="feedback-text">{detail.description}</p>
+      {detail.messageContext && <section aria-label="被评价的回复"><h3>Agent 回复评价 · {detail.messageContext.rating === 'good' ? '有帮助' : '有问题'}</h3><p className="feedback-text">{detail.messageContext.content}</p></section>}
       <form onSubmit={save}>
         <label htmlFor="feedback-status">处理状态</label>
         <select id="feedback-status" disabled={busy} value={status} onChange={event => { setStatus(event.target.value as Status); setSaved(false); }}>

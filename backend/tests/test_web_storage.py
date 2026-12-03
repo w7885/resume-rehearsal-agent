@@ -190,7 +190,7 @@ class WebStorageTests(unittest.TestCase):
                 db.initialize_database(c)
                 sid = seed_fixture(c)
             tables = [row[0] for row in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('sessions','schema_version')")]
-            saved = {name: [tuple(row) for row in c.execute('SELECT * FROM '+name)] for name in tables}
+            saved = {name: [dict(row) for row in c.execute('SELECT * FROM '+name)] for name in tables}
             old_session = dict(c.execute('SELECT * FROM sessions WHERE session_id=?', (sid,)).fetchone())
             db.initialize_database(c)
             current = dict(c.execute('SELECT * FROM sessions WHERE session_id=?', (sid,)).fetchone())
@@ -198,7 +198,12 @@ class WebStorageTests(unittest.TestCase):
             self.assertEqual(current['web_enabled'], 0)
             self.assertEqual(current['web_settings_revision'], 1)
             for name in tables:
-                self.assertEqual([tuple(row) for row in c.execute('SELECT * FROM '+name)], saved[name], name)
+                current_rows = [dict(row) for row in c.execute('SELECT * FROM '+name)]
+                self.assertEqual(len(current_rows), len(saved[name]), name)
+                for current_row, old_row in zip(current_rows, saved[name]):
+                    self.assertEqual({key: current_row[key] for key in old_row}, old_row, name)
+                    if name == 'messages':
+                        self.assertIsNone(current_row['quoted_message_id'])
             db.initialize_database(c)
             self.assertEqual(db.check_database(c)['schemaVersion'], db.SCHEMA_VERSION)
 
