@@ -27,11 +27,13 @@ export class ChatSendOperation {
   private failure?: unknown;
   private notify: () => void;
   private replyTo?: string;
+  private quotedMessageId?: string;
 
-  constructor(content: string, attachments: ChatAttachment[], session?: ChatSession, services = defaults, notify = () => {}, replyTo?: string) {
+  constructor(content: string, attachments: ChatAttachment[], session?: ChatSession, services = defaults, notify = () => {}, replyTo?: string, quotedMessageId?: string) {
     this.content = content; this.session = session; this.services = services; this.notify = notify;
     this.steps = attachments.map(item => ({ item: { ...item }, id: requestId() }));
     this.replyTo=replyTo;
+    this.quotedMessageId=quotedMessageId;
   }
   attachments() { return this.steps.map(step => ({ ...step.item })); }
   isMessageSaved() { return !!this.result; }
@@ -70,7 +72,7 @@ export class ChatSendOperation {
         this.notify();
       }
       if (!this.messagePayload) this.messagePayload = { requestId: this.messageId, expectedStateRevision: (await this.current()).session.stateRevision,
-        content: this.content, attachmentIds: this.steps.map(step => step.item.material!.materialId),...(this.replyTo?{replyToMessageId:this.replyTo}:{}) };
+        content: this.content, attachmentIds: this.steps.map(step => step.item.material!.materialId),...(this.replyTo?{replyToMessageId:this.replyTo}:{}),...(this.quotedMessageId?{quotedMessageId:this.quotedMessageId}:{}) };
       this.result = await this.services.send(this.session.sessionId, this.messagePayload);
       this.notify();
       return this.result;

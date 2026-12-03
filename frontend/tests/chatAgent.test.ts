@@ -255,6 +255,29 @@ test('stop calls the current run cancellation endpoint and does not resend messa
   assert.deepEqual(calls, ['/api/sessions/s/runs', '/api/runs/r1/cancel']);
 });
 
+test('failed cancellation aborts local reading but never confirms the server stopped', async () => {
+  let ready!: () => void;
+  const progress = new Promise<void>(resolve => { ready = resolve; });
+  const calls: string[] = [];
+  const operation = new ChatAgentOperation('s', 'm', 7, () => { ready(); }, async (url, init) => {
+    calls.push(String(url));
+    if (String(url).endsWith('/cancel')) return new Response(null, { status: 503 });
+    const id = JSON.parse(String(init?.body)).requestId;
+    return new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(new TextEncoder().encode(packet(id, 'progress', 1, { message: '正在读取材料。' })));
+      init?.signal?.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')), { once: true });
+    } }), { headers: { 'content-type': 'text/event-stream' } });
+  });
+  const result = assert.rejects(operation.run());
+  await progress;
+  await assert.rejects(operation.stop(), /停止请求尚未确认/);
+  await result;
+  assert.equal(operation.isStopped, true);
+  assert.equal(operation.isStopConfirmed, false);
+  assert.match(operation.stopMessage, /停止请求尚未确认/);
+  assert.deepEqual(calls, ['/api/sessions/s/runs', '/api/runs/r1/cancel']);
+});
+
 test('default browser transport preserves the global fetch receiver', async () => {
   const original = globalThis.fetch;
   globalThis.fetch = async function(input, init) {

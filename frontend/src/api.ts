@@ -160,6 +160,7 @@ function isChatMessage(value: unknown) {
     typeof value.content === 'string' && typeof value.kind === 'string' && typeof value.createdAt === 'string' && integer(value.sequence) &&
     ['legacy', 'chat'].includes(String(value.inputChannel)) && typeof value.historical === 'boolean' && Array.isArray(value.attachments) && value.attachments.every(isChatMaterial) &&
     (value.replyToMessageId===undefined||value.replyToMessageId===null||typeof value.replyToMessageId==='string') &&
+    (value.quotedMessageId===undefined||value.quotedMessageId===null||typeof value.quotedMessageId==='string') &&
     (value.assistant===undefined||value.assistant===null||object(value.assistant)&&['reply','question','change_question'].includes(String(value.assistant.kind))&&['host','synthetic'].includes(String(value.assistant.mode))&&typeof value.assistant.replyToUserMessageId==='string'&&(value.assistant.questionState===null||['awaiting_reply','reply_saved','outdated','history'].includes(String(value.assistant.questionState)))&&Array.isArray(value.assistant.sourceRefs)&&value.assistant.sourceRefs.every(isReference)&&isExternalReferences(value.assistant.externalReferences));
 }
 function isConversation(value: unknown): value is Conversation {
@@ -182,7 +183,7 @@ export const createChatSession = (payload: { requestId: string }) => http<ChatSe
 export const readConversation = (sid: string, signal?: AbortSignal) => http<Conversation>(`${path(sid)}/conversation`, 'GET', undefined, isConversation, undefined, signal);
 // Only startup owns this bounded recovery; run readback keeps its existing cap.
 export const readInitialConversation = (sid: string, signal: AbortSignal) => http<Conversation>(`${path(sid)}/conversation`, 'GET', undefined, isConversation, undefined, signal, true, true);
-export type ChatMessageWrite = { requestId: string; expectedStateRevision: number; content: string; attachmentIds: string[];replyToMessageId?:string };
+export type ChatMessageWrite = { requestId: string; expectedStateRevision: number; content: string; attachmentIds: string[];replyToMessageId?:string;quotedMessageId?:string };
 export const saveChatMessage = (sid: string, payload: ChatMessageWrite) => http<ChatMessageResult>(`${path(sid)}/chat/messages`, 'POST', payload,
   v => object(v) && isChatSession(v.session) && isChatMessage(v.message) && integer(v.stateRevision) && integer(v.draftRevision));
 export async function uploadChatMaterial(sid: string, payload: { requestId: string; expectedStateRevision: number; name: string }, file: File): Promise<ChatMaterial> {

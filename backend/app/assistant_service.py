@@ -81,6 +81,7 @@ def question_state(repo,connection,session,meta):
         candidates=json.loads(reply['reply_candidates_json'] or '[]')
         if meta['message_id'] not in candidates:continue
         if reply['reply_to_message_id'] and reply['reply_to_message_id']!=meta['message_id']:continue
+        if reply['quoted_message_id']:continue
         newer=connection.execute("SELECT 1 FROM assistant_messages a JOIN messages m ON m.message_id = a.message_id AND m.session_id = a.session_id WHERE a.session_id = ? AND a.kind IN ('question','change_question') AND m.rowid > ? LIMIT 1",(session['session_id'],reply['ordinal'])).fetchone()
         if newer is None:return 'reply_saved'
     return 'outdated'
@@ -131,7 +132,9 @@ def get_turn_context(service,context,user_id):
         if row['reply_to_message_id'] and row['reply_to_message_id'] not in ids:ids.append(row['reply_to_message_id'])
         resolution=connection.execute('SELECT receipt_json FROM chat_decision_resolutions WHERE session_id = ? AND user_message_id = ?',
                                       (context.session_id,user_id)).fetchone()
+        quoted = connection.execute("SELECT content FROM messages WHERE session_id=? AND message_id=? AND role='assistant'", (context.session_id, row['quoted_message_id'])).fetchone() if row['quoted_message_id'] else None
         return {'userMessage':service.repository._message(row),'replyToMessageId':row['reply_to_message_id'],
+                'quotedAssistant': {'messageId': row['quoted_message_id'], 'content': quoted[0]} if quoted else None,
                 'decisionReceipt':json.loads(resolution[0]) if resolution else None,
                 'candidatePrompts':[prompt_snapshot(service.repository,connection,session,mid) for mid in ids],
                 'stateRevision':session['state_revision'],'draftRevision':session['draft_revision']}

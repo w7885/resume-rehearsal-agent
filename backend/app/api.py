@@ -135,9 +135,12 @@ class ChatMessage(Mutation):
     content: str = Field(default="", max_length=MAX_TEXT_CHARACTERS)
     attachmentIds: list[str] = Field(default_factory=list, max_length=10)
     replyToMessageId: str | None = Field(default=None,min_length=1,max_length=128)
+    quotedMessageId: str | None = Field(default=None,min_length=1,max_length=128)
 
     @model_validator(mode="after")
     def validate_turn(self):
+        if self.replyToMessageId and self.quotedMessageId:
+            raise ValueError('Reply and quotation cannot be combined')
         if not self.content.strip() and not self.attachmentIds:
             raise ValueError("Message or attachment is required")
         if len(set(self.attachmentIds)) != len(self.attachmentIds) or any(not value.strip() or len(value) > 128 for value in self.attachmentIds):

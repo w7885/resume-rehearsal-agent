@@ -85,14 +85,23 @@ def save_chat_message(repo, context, payload):
             attachments.append(row)
         from app.assistant_service import reply_candidates,validate_reply_target
         reply_to=payload.get('replyToMessageId')
+        quoted=payload.get('quotedMessageId')
+        if quoted:
+            target=connection.execute("SELECT 1 FROM messages WHERE session_id=? AND message_id=? AND role='assistant'", (context.session_id, quoted)).fetchone()
+            if target is None:
+                raise RepositoryError('source_not_found', '引用的助手回复不存在于当前会话。')
+            if reply_to:
+                raise RepositoryError('invalid_input', '普通引用与回答询问不能同时提交。')
         if reply_to is not None:
             if len(_text(reply_to,'回复询问编号'))>128:raise RepositoryError('invalid_input','回复询问编号过长。')
             validate_reply_target(connection,session,reply_to)
-        candidates=reply_candidates(repo,connection,session)
+        candidates=[] if quoted else reply_candidates(repo,connection,session)
         message = repo.save_message(context, content, input_channel="chat")
         current_revision=repo.get_session(RequestContext(context.session_id))['stateRevision']
         connection.execute('UPDATE messages SET reply_to_message_id = ?,saved_before_revision = ?,saved_after_revision = ?,reply_candidates_json = ? WHERE session_id = ? AND message_id = ?',
             (reply_to,session['state_revision'],current_revision,json.dumps(candidates),context.session_id,message['messageId']))
+        if quoted:
+            connection.execute('UPDATE messages SET quoted_message_id=? WHERE session_id=? AND message_id=?', (quoted, context.session_id, message['messageId']))
         for position, attachment_id in enumerate(ids):
             connection.execute("INSERT INTO chat_message_attachments(session_id, message_id, attachment_id, position) VALUES (?, ?, ?, ?)",
                                (context.session_id, message["messageId"], attachment_id, position))

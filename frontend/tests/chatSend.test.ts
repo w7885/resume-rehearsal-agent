@@ -51,6 +51,19 @@ function server() {
 }
 const selected = (name: string): ChatAttachment => ({ localId: name, file: new File(['# 构造原文'], name, { type: 'text/markdown' }) });
 
+test('ordinary quotation remains separate from answering a question across retries', async () => {
+  const s=server(); s.fail.messageAfterCommit=true;
+  const operation=new ChatSendOperation('这里是什么意思？', [], undefined, s.services, undefined, undefined, 'assistant-quote');
+  await assert.rejects(operation.run());
+  await operation.run();
+  const calls=s.calls.filter(c=>c.type==='send');
+  assert.deepEqual(calls[0].payload,calls[1].payload);
+  const payload=calls[0].payload as ChatMessageWrite;
+  assert.equal(payload.quotedMessageId,'assistant-quote');
+  assert.equal(payload.replyToMessageId,undefined);
+  assert.equal(s.messages.length,1);
+});
+
 test('raw chat text is sent exactly; independent sends are not keyword-parsed', async () => {
   const s = server(), text = '  如果我做过 API 集成，是不是更有优势？\n';
   const result = await new ChatSendOperation(text, [], undefined, s.services).run();

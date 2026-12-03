@@ -1,8 +1,13 @@
 import type { ReactNode } from 'react';
 
-type IconName = 'plus' | 'chat' | 'panel' | 'sidebar' | 'attach' | 'send' | 'close' | 'download' | 'copy' | 'edit' | 'menu' | 'chevron' | 'more' | 'trash' | 'mic' | 'stop' | 'globe' | 'settings';
+type IconName = 'plus' | 'chat' | 'panel' | 'sidebar' | 'attach' | 'send' | 'close' | 'download' | 'copy' | 'edit' | 'menu' | 'chevron' | 'more' | 'trash' | 'mic' | 'stop' | 'globe' | 'settings' | 'quote' | 'feedback' | 'thumb-up' | 'thumb-down' | 'check';
 export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, ReactNode> = {
+    quote: <path d="M10 5H5v10M14 19h5V9" />,
+    feedback: <><path d="M20 11a8 8 0 0 1-8 8H6l-4 3V11a9 9 0 0 1 18 0Z" /><path d="M7 11h.01M11 11h.01M15 11h.01" /></>,
+    'thumb-up': <><path d="M7 10h-4v11h4ZM7 20h10a2 2 0 0 0 2-1.6l2-8A2 2 0 0 0 19 8h-6l1-4a2 2 0 0 0-3-2L7 10Z" /></>,
+    'thumb-down': <g transform="rotate(180 12 12)"><path d="M7 10h-4v11h4ZM7 20h10a2 2 0 0 0 2-1.6l2-8A2 2 0 0 0 19 8h-6l1-4a2 2 0 0 0-3-2L7 10Z" /></g>,
+    check: <path d="m5 12 4 4L19 6" />,
     globe: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z" /></>,
     plus: <path d="M12 5v14M5 12h14" />,
     chat: <path d="M20 11.5a8 8 0 0 1-8 8H5l-3 2v-10a9 9 0 0 1 18 0Z" />,

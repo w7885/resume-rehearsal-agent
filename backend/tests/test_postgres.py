@@ -127,8 +127,8 @@ class PostgresProtectionTests(unittest.TestCase):
             c.execute("INSERT INTO sessions(session_id,direction,owner_user_id) VALUES ('legacy','old',?)", (USER_A,))
             with patch.object(postgres_schema, 'POSTGRES_MIGRATIONS', postgres_schema.POSTGRES_MIGRATIONS[:17]):
                 self.assertEqual(db.initialize_database(c)['schemaVersion'], 17)
-            self.assertEqual(db.initialize_database(c)['schemaVersion'], 18)
-            self.assertEqual(db.initialize_database(c)['schemaVersion'], 18)
+            self.assertEqual(db.initialize_database(c)['schemaVersion'], postgres_schema.POSTGRES_MIGRATIONS[-1][0])
+            self.assertEqual(db.initialize_database(c)['schemaVersion'], postgres_schema.POSTGRES_MIGRATIONS[-1][0])
             self.assertEqual(c.execute("SELECT owner_user_id FROM sessions WHERE session_id='legacy'").fetchone()[0], USER_A)
 
         async def exercise():
