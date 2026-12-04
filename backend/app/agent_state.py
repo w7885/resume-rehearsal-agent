@@ -12,7 +12,9 @@ class GuardedStateStore:
     def _key(self, connection, session, key):
         refs = [tuple(row) for row in connection.execute("SELECT source_id,source_revision FROM source_blocks WHERE session_id=? AND use_status='active' AND (resume_generation=? OR role='jd') ORDER BY source_id,source_revision", (session['session_id'],session['current_resume_generation']))]
         digest = hashlib.sha256(json.dumps(refs).encode()).hexdigest()
-        return f"g{session['current_resume_generation']}:d{session['draft_revision']}:s{digest}:{key}"
+        # 不编入会话级 draft_revision：改一段不应抹掉其他段的采访记忆；
+        # 原位改字沿用 block_id，只有身份变化的编辑才换键。来源变化仍整体失效。
+        return f"g{session['current_resume_generation']}:s{digest}:{key}"
 
     def _scope(self, sid, scope):
         if sid != self.runtime.sid or scope not in {'session', 'experience', 'run'}:

@@ -333,19 +333,67 @@ class AgentIntegrationTests(unittest.TestCase):
         self.assertNotEqual(first['root_run_id'],second['root_run_id'])
         self.assertEqual(self.host.snapshot(session['sessionId'],'old')['status'],'interrupted')
 
-    def test_memory_is_invalidated_after_manual_edit_without_erasing_history(self):
+    TWO_PROJECTS='# 简历\n\n## 项目经历一\n整理反馈，协助测试。\n\n## 项目经历二\n开发博客系统，负责接口测试。'
+
+    def interview_store(self,sid):
         from app.agent_state import GuardedStateStore
-        session,user=self.ready()
-        self.host.start(session['sessionId'],{'requestId':'one','userMessageId':user['messageId'],'expectedStateRevision':self.version(session['sessionId'])})
-        first=self.host.active[(session['sessionId'],'one')]
-        store=GuardedStateStore(first);store.put(session['sessionId'],'session','memory',{'fact':'old'},None)
-        self.service.update_draft(session['sessionId'],{'requestId':'edit','expectedStateRevision':self.version(session['sessionId']),'markdown':'手改后的新内容'})
-        with self.assertRaises(RepositoryError):store.get(session['sessionId'],'session','memory')
-        user=self.send(session,'继续核对新内容。',request_id='next')
-        self.host.start(session['sessionId'],{'requestId':'two','userMessageId':user['messageId'],'expectedStateRevision':self.version(session['sessionId'])})
-        fresh=GuardedStateStore(self.host.active[(session['sessionId'],'two')])
-        self.assertIsNone(fresh.get(session['sessionId'],'session','memory'))
-        with db.database(self.path,read_only=True) as c:self.assertEqual(c.execute('SELECT count(*) FROM agent_state').fetchone()[0],1)
+        return GuardedStateStore(SimpleNamespace(repo=self.app.state.business_service.repository,sid=sid,context=RequestContext(sid)))
+
+    def seed_two_projects(self,text=TWO_PROJECTS):
+        from app.agent.memory import (ExperienceDoc, Fact, Question, SessionDoc,
+                                      save_experience, save_session)
+        session=self.chat();self.material(session,text=text)
+        self.service=self.app.state.business_service
+        sid=session['sessionId']
+        blocks=self.service.repository.get_session_context(RequestContext(sid))['draft']['blocks']
+        self.assertEqual(len(blocks),3)
+        store=self.interview_store(sid)
+        save_session(store,sid,SessionDoc(current_focus_id=blocks[1]['blockId']),None)
+        for block in blocks[1:]:
+            doc=ExperienceDoc(experience_id=block['blockId'],seq=1,kind='project',raw_text=block['markdown'],block_id=block['blockId'],block_revision=block['blockRevision'])
+            doc.facts.append(Fact(id='f1',slot='responsibility',statement='负责接口测试',created_at='2026-01-01T00:00:00Z'))
+            doc.questions.append(Question(id='q1',slot='responsibility',text='你负责哪部分？',fingerprint='sha1:x',outcome='answered',answer_kind='answered',answer_quote='我负责接口测试'))
+            save_experience(store,sid,doc,None)
+        return sid,blocks
+
+    def test_manual_edit_of_a_later_block_keeps_the_current_interview(self):
+        from app.agent.memory import load_experience, load_session
+        sid,blocks=self.seed_two_projects()
+        # 用户在编辑栏只改第二段：第一段字节未变，应保留焦点与经历记忆。
+        self.service.update_draft(sid,{'requestId':'edit','expectedStateRevision':self.version(sid),
+            'markdown':self.TWO_PROJECTS.replace('负责接口测试。','负责接口测试与结果记录。')})
+        store=self.interview_store(sid)
+        self.assertEqual(load_session(store,sid)[0].current_focus_id,blocks[1]['blockId'])
+        self.assertEqual(load_experience(store,sid,blocks[1]['blockId'])[0].facts[0].statement,'负责接口测试')
+        # 原位改字沿用同一段落身份，第二段的采访记忆也续上。
+        changed=self.service.repository.get_session_context(RequestContext(sid))['draft']['blocks'][2]
+        self.assertEqual(changed['blockId'],blocks[2]['blockId'])
+        self.assertEqual(load_experience(store,sid,blocks[2]['blockId'])[0].questions[0].outcome,'answered')
+
+    def test_in_place_edit_of_the_focused_block_keeps_its_interview(self):
+        from app.agent.memory import load_experience, load_session
+        sid,blocks=self.seed_two_projects()
+        first=blocks[1]
+        self.service.update_draft(sid,{'requestId':'edit','expectedStateRevision':self.version(sid),
+            'markdown':self.TWO_PROJECTS.replace('整理反馈，协助测试。','整理反馈，协助测试与结果记录。')})
+        current=self.service.repository.get_session_context(RequestContext(sid))['draft']['blocks']
+        self.assertEqual(current[1]['blockId'],first['blockId'])
+        self.assertEqual(current[1]['blockRevision'],first['blockRevision']+1)
+        self.assertIn('结果记录',current[1]['markdown'])
+        store=self.interview_store(sid)
+        self.assertEqual(load_session(store,sid)[0].current_focus_id,first['blockId'])
+        doc,_=load_experience(store,sid,first['blockId'])
+        self.assertEqual(doc.questions[0].outcome,'answered')
+        self.assertEqual(doc.facts[0].statement,'负责接口测试')
+
+    def test_changing_a_block_section_stops_memory_inheritance(self):
+        from app.agent.memory import load_experience
+        sid,blocks=self.seed_two_projects()
+        self.service.update_draft(sid,{'requestId':'edit','expectedStateRevision':self.version(sid),
+            'markdown':self.TWO_PROJECTS.replace('## 项目经历一\n整理反馈，协助测试。','## 技能\n整理反馈，协助测试。')})
+        changed=self.service.repository.get_session_context(RequestContext(sid))['draft']['blocks'][1]
+        self.assertNotEqual(changed['blockId'],blocks[1]['blockId'])
+        self.assertIsNone(load_experience(self.interview_store(sid),sid,changed['blockId']))
 
     def test_material_activation_failure_rolls_back_role_source_and_draft(self):
         session,user=self.ready('unknown');self.analyze(session,user)

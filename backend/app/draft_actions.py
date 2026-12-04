@@ -65,6 +65,14 @@ def _result(repo, connection, session_id):
             "stateRevision": session["state_revision"], "draftRevision": session["draft_revision"]}
 
 
+def _identity_title(markdown, kind):
+    if kind in {"project", "work"}:
+        from app.resume_structure import experience_title
+        return experience_title(markdown, kind)
+    from app.agent.section_policy import section_title
+    return section_title(markdown, kind)
+
+
 def _write_block(connection, session, markdown, position, kind, refs=(), *, block_id=None, revision=1):
     block_id = block_id or _id("block")
     connection.execute(
@@ -144,6 +152,23 @@ def update_draft(repo, context, markdown):
         parts = split_markdown(markdown)
         old_counts, new_counts = Counter(row["markdown"] for row in old), Counter(parts)
         unique = {row["markdown"]: row for row in old if old_counts[row["markdown"]] == 1 and new_counts[row["markdown"]] == 1}
+        carry = {}
+        if len(parts) == len(old):
+            from app.resume_structure import section_kinds
+            kinds, new_kinds = section_kinds([row["markdown"] for row in old]), section_kinds(parts)
+            changed = [index for index, part in enumerate(parts) if part != old[index]["markdown"]]
+            if len(changed) == 1:
+                index = changed[0]
+                # 原位改字沿用同一 block_id，采访记忆才不会因新 id 重开；
+                # 章节类型或标题变化意味着换了一段经历，不继承。
+                if (all(old_counts[old[j]["markdown"]] == 1 and new_counts[parts[j]] == 1
+                        for j in range(len(parts)) if j != index)
+                        and old_counts[old[index]["markdown"]] == 1
+                        and new_counts[parts[index]] == 1
+                        and kinds[index] == new_kinds[index]
+                        and _identity_title(old[index]["markdown"], kinds[index])
+                        == _identity_title(parts[index], new_kinds[index])):
+                    carry[parts[index]] = old[index]
         connection.execute("UPDATE draft_blocks SET is_current = 0 WHERE session_id = ? AND is_current = 1", (context.session_id,))
         for row in old:
             if row["markdown"] not in unique:
@@ -153,6 +178,10 @@ def update_draft(repo, context, markdown):
                 row = unique[part]
                 connection.execute("UPDATE draft_blocks SET is_current = 1, position = ? WHERE session_id = ? AND block_id = ? AND block_revision = ?",
                                    (position, context.session_id, row["block_id"], row["block_revision"]))
+            elif part in carry:
+                row = carry[part]
+                _write_block(connection, session, part, position, "user_edit",
+                             block_id=row["block_id"], revision=row["block_revision"] + 1)
             else:
                 # Changed or ambiguous text receives no inherited evidence.
                 _write_block(connection, session, part, position, "user_edit")
