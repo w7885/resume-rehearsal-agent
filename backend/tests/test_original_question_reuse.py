@@ -27,8 +27,13 @@ class OriginalQuestionReuseTests(unittest.TestCase):
 
     def test_new_confirmed_effect_can_follow_original_absence(self):
         doc=self.doc('没有可确认的实际效果。')
-        doc.facts.append(Fact(id='f',slot='effect',statement='后来实际减少一步'))
+        doc.facts.append(Fact(id='f',slot='effect',statement='后来录入操作从3步减少到2步'))
         self.assertEqual(effect_state(doc),'confirmed')
+
+    def test_vague_effect_does_not_override_original_absence(self):
+        doc=self.doc('没有可确认的实际效果。')
+        doc.facts.append(Fact(id='f',slot='effect',statement='后来实际减少一步'))
+        self.assertEqual(effect_state(doc),'absent')
 
     def test_only_broad_known_responsibility_and_explicit_absence_are_blocked(self):
         state=test_segment_guard.state()
