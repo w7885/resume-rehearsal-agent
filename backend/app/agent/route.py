@@ -586,6 +586,7 @@ def normalize(
         out.intent, out.answers_pending, out.answer_quote = "meta", False, None
         out.disposition, out.pending_resolution, out.mixed = None, None, []
         out.suppress_kind = None
+        out.reply = '我还不能确定这条消息的处理意图。请明确是继续检查当前段落、切换段落，还是询问当前任务；原稿和待确认建议保持。'
         return out
 
     if out.suppress_kind and out.disposition != "suppress":

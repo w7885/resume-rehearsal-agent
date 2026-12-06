@@ -303,10 +303,11 @@ class ProactiveFlowTests(unittest.TestCase):
         session, host, ids = self.ready()
         self.start(session, 'first')
         self.turn(session, '是', 'yes')
+        self.runner.run(self.lifecycle.__aexit__(None, None, None))
         app = create_app(self.path)
         lifecycle = app.router.lifespan_context(app)
         self.runner.run(lifecycle.__aenter__())
-        self.addCleanup(lambda: self.runner.run(lifecycle.__aexit__(None, None, None)))
+        self.lifecycle = lifecycle
         self.app = app
         new_host = app.state.agent_host
         new_host.phases, new_host.modes = [], {}

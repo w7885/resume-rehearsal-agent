@@ -6,6 +6,7 @@ import time
 
 from app.db import database, transaction
 from app.repository import Repository, RepositoryError, RequestContext
+from app.postgres_execution_owner import bound_execution
 
 
 REQUEST_TTL_SECONDS = 24 * 60 * 60
@@ -47,6 +48,7 @@ class BusinessService:
         from app.chat_decisions import apply_resolution
         return apply_resolution(self, context, payload, synthetic=synthetic)
 
+    @bound_execution
     def _mutate(self, scope, operation, payload, request_id, callback, session_id=None):
         from app.auth import current_user
         if current_user.get() is not None:
@@ -166,7 +168,8 @@ class BusinessService:
 
     def delete_session(self, session_id, payload):
         return self._mutate(f"session:{session_id}", "delete_session", payload, payload["requestId"],
-                            lambda repo: repo.delete_session(RequestContext(session_id, payload["expectedStateRevision"])), session_id)
+                            lambda repo: repo.delete_session(RequestContext(session_id, payload["expectedStateRevision"]),
+                                                             delete_feedback=payload.get('deleteFeedback', False)), session_id)
 
     def correct_material_source(self, session_id, material_id, source_id, payload):
         from app.repository import RepositoryError

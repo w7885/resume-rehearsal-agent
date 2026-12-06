@@ -5,6 +5,28 @@ import { ChatDeleteOperation } from '../src/chatDelete.ts';
 import type { SessionDeleteWrite } from '../src/api';
 import type { Conversation } from '../src/types';
 
+test('feedback deletion choice is fixed to the first confirmed deletion and its retries', async () => {
+  const writes: SessionDeleteWrite[] = [];
+  const operation = new ChatDeleteOperation('s', 7, async (_sid, payload) => {
+    writes.push({ ...payload }); if (writes.length === 1) throw new Error('lost');
+    return { sessionId:'s', deleted:true };
+  });
+  operation.setDeleteFeedback(true);
+  await assert.rejects(operation.run());
+  assert.equal(operation.selectionLocked, true);
+  operation.setDeleteFeedback(false);
+  await operation.run();
+  assert.equal(writes[0].deleteFeedback, true);
+  assert.deepEqual(writes[0], writes[1]);
+});
+
+test('a missing session alone cannot prove selected feedback deletion succeeded', async () => {
+  const operation = new ChatDeleteOperation('s', 7, async () => { throw new ApiError('gone','session_not_found'); },
+    async () => { throw new ApiError('gone','session_not_found'); });
+  operation.setDeleteFeedback(true);
+  await assert.rejects(operation.run(), (error: ApiError) => error.code === 'feedback_delete_unconfirmed');
+});
+
 test('delete coalesces duplicate clicks and replays a completed operation without another request', async () => {
   let calls = 0;
   const operation = new ChatDeleteOperation('target', 7, async (sid, payload) => {

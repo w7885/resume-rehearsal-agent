@@ -103,7 +103,7 @@ export function uploadMaterial(sid: string, payload: { requestId: string; expect
   const query = new URLSearchParams(Object.entries(payload).map(([key, value]) => [key, String(value)]));
   return http(`${path(sid)}/materials?${query}`, 'POST', undefined, undefined, new Blob([file], { type: file.name.toLowerCase().endsWith('.md') ? 'text/markdown' : file.type }));
 }
-export type SessionDeleteWrite = { requestId: string; expectedStateRevision: number; confirmed: true };
+export type SessionDeleteWrite = { requestId: string; expectedStateRevision: number; confirmed: true; deleteFeedback?: true };
 export type SessionRenameWrite = { requestId: string; expectedStateRevision: number; title: string };
 /** Read-only method discovery; no session data is created or modified. */
 export async function readRenameSupport(signal?: AbortSignal): Promise<boolean> {

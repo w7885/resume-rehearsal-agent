@@ -11,6 +11,7 @@ from app.api import InputModel, error_response
 from app.auth import current_identity
 from app.db import database, transaction
 from app.postgres import is_postgres
+from app.feedback_privacy import cutoff, redact
 
 
 router = APIRouter(prefix='/api')
@@ -49,6 +50,7 @@ class MessageFeedbackContext(InputModel):
     sessionId: str = Field(min_length=1, max_length=128)
     messageId: str = Field(min_length=1, max_length=128)
     rating: Literal['good', 'bad']
+    excerpt: str = Field(default='', max_length=1000)
 
 
 FeedbackInput.model_rebuild()
@@ -76,7 +78,7 @@ def result(data, status=200):
 def detail(connection, feedback_id):
     row = connection.execute(
         '''SELECT id, category, description, status, note, revision, created_at, submitter_email, message_context_json
-           FROM user_feedback WHERE id=?''', (feedback_id,),
+           FROM user_feedback WHERE id=? AND created_at > ?''', (feedback_id, cutoff()),
     ).fetchone()
     if row is None:
         return None
@@ -86,13 +88,14 @@ def detail(connection, feedback_id):
         (feedback_id, row['revision']),
     ).fetchall()
     return {
-        'id': str(row['id']), 'category': row['category'], 'description': row['description'],
-        'status': row['status'], 'note': row['note'], 'revision': row['revision'],
-        'createdAt': row['created_at'].isoformat(), 'submitterEmail': row['submitter_email'],
-        'messageContext': json.loads(row['message_context_json']) if row['message_context_json'] else None,
+        'id': str(row['id']), 'category': row['category'], 'description': redact(row['description']),
+        'status': row['status'], 'note': redact(row['note']), 'revision': row['revision'],
+        'createdAt': row['created_at'].isoformat(), 'submitterEmail': redact(row['submitter_email']),
+        'messageContext': {**json.loads(row['message_context_json']),
+                           'content': redact(json.loads(row['message_context_json']).get('content', ''))} if row['message_context_json'] else None,
         'history': [
             {'actorId': str(entry[0]), 'oldStatus': entry[1], 'newStatus': entry[2],
-             'note': entry[3], 'changedAt': entry[4].isoformat()} for entry in history
+             'note': redact(entry[3]), 'changedAt': entry[4].isoformat()} for entry in history
         ],
     }
 
@@ -105,13 +108,18 @@ def submit_feedback(request: Request, body: FeedbackInput):
     actor = current_identity.get()
     feedback_id = str(body.submissionId)
     with database(path) as connection, transaction(connection):
-        existing = connection.execute('SELECT submitter_id,category,description,message_context_json FROM user_feedback WHERE id=?', (feedback_id,)).fetchone()
+        existing = connection.execute('SELECT submitter_id,category,description,message_context_json FROM user_feedback WHERE id=? AND created_at > ?', (feedback_id, cutoff())).fetchone()
         context = body.messageContext.model_dump() if body.messageContext else None
+        description = redact(body.description)
+        if context:
+            context['excerpt'] = redact(context['excerpt'].strip())
         if existing:
             stored = json.loads(existing['message_context_json']) if existing['message_context_json'] else None
             original = {key: stored[key] for key in ('sessionId','messageId','rating')} if stored else None
+            if original is not None:
+                original['excerpt'] = redact(stored.get('excerpt', ''))
             if (str(existing['submitter_id']) != actor.id or existing['category'] != body.category
-                    or existing['description'] != body.description or original != context):
+                    or redact(existing['description']) != description or original != context):
                 return error_response('feedback_conflict', '反馈提交已冲突，请重新打开表单。', 409)
             return result({'id': feedback_id}, 201)
         if context:
@@ -120,18 +128,21 @@ def submit_feedback(request: Request, body: FeedbackInput):
                 (context['sessionId'],context['messageId'],actor.id)).fetchone()
             if message is None:
                 return error_response('feedback_message_missing', '无法反馈这条回复，请确认会话仍然存在。', 404)
-            context['content'] = message['content']
+            if context['excerpt'] and context['excerpt'] not in redact(message['content']):
+                return error_response('feedback_excerpt_invalid', '问题片段须选自这条回复，请重新选取或留空。', 422)
+            context['content'] = context['excerpt']
+            context['storageScope'] = 'excerpt'
         inserted = connection.execute(
             '''INSERT INTO user_feedback (id, submitter_id, submitter_email, category, description,message_context_json)
                VALUES (?, ?, ?, ?, ?,?) ON CONFLICT (id) DO NOTHING''',
-            (feedback_id, actor.id, actor.email, body.category, body.description,json.dumps(context,ensure_ascii=False) if context else None),
+            (feedback_id, actor.id, redact(actor.email), body.category, description,json.dumps(context,ensure_ascii=False) if context else None),
         )
         if not inserted.rowcount:
             existing = connection.execute(
-                'SELECT submitter_id, category, description FROM user_feedback WHERE id=?', (feedback_id,),
+                'SELECT submitter_id, category, description FROM user_feedback WHERE id=? AND created_at > ?', (feedback_id, cutoff()),
             ).fetchone()
             if (existing is None or str(existing[0]) != actor.id
-                    or existing[1] != body.category or existing[2] != body.description or context is not None):
+                    or existing[1] != body.category or redact(existing[2]) != description or context is not None):
                 return error_response('feedback_conflict', '反馈提交已冲突，请重新打开表单。', 409)
     return result({'id': feedback_id}, 201)
 
@@ -145,12 +156,12 @@ def list_feedback(request: Request, category: Category | None = None, status: St
     with database(path, read_only=True) as connection:
         rows = connection.execute(
             '''SELECT id, category, left(description, 120), status, created_at FROM user_feedback
-               WHERE (CAST(? AS TEXT) IS NULL OR category=?) AND (CAST(? AS TEXT) IS NULL OR status=?)
+               WHERE created_at > ? AND (CAST(? AS TEXT) IS NULL OR category=?) AND (CAST(? AS TEXT) IS NULL OR status=?)
                ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?''',
-            (category, category, status, status, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE),
+            (cutoff(), category, category, status, status, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE),
         ).fetchall()
     return result({'items': [
-        {'id': str(row[0]), 'category': row[1], 'summary': row[2], 'status': row[3], 'createdAt': row[4].isoformat()}
+        {'id': str(row[0]), 'category': row[1], 'summary': redact(row[2]), 'status': row[3], 'createdAt': row[4].isoformat()}
         for row in rows[:PAGE_SIZE]
     ], 'hasMore': len(rows) > PAGE_SIZE})
 
@@ -174,22 +185,23 @@ def update_feedback(request: Request, feedback_id: UUID, body: FeedbackUpdate):
     feedback_id = str(feedback_id)
     with database(path) as connection, transaction(connection):
         row = connection.execute(
-            'SELECT status, note, revision FROM user_feedback WHERE id=? FOR UPDATE', (feedback_id,),
+            'SELECT status, note, revision FROM user_feedback WHERE id=? AND created_at > ? FOR UPDATE', (feedback_id, cutoff()),
         ).fetchone()
         if row is None:
             return error_response('feedback_missing', '未找到这条反馈。', 404)
         if row['revision'] != body.revision:
             return error_response('feedback_stale', '这条反馈已更新，请重新读取详情后再保存。', 409)
-        if row['status'] != body.status or row['note'] != body.note:
+        note = redact(body.note)
+        if row['status'] != body.status or row['note'] != note:
             revision = body.revision + 1
             connection.execute(
                 'UPDATE user_feedback SET status=?, note=?, revision=? WHERE id=?',
-                (body.status, body.note, revision, feedback_id),
+                (body.status, note, revision, feedback_id),
             )
             connection.execute(
                 '''INSERT INTO feedback_history (feedback_id, revision, actor_id, old_status, new_status, note)
                    VALUES (?, ?, ?, ?, ?, ?)''',
-                (feedback_id, revision, actor.id, row['status'], body.status, body.note),
+                (feedback_id, revision, actor.id, row['status'], body.status, note),
             )
         data = detail(connection, feedback_id)
     return result(data)

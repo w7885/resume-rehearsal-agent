@@ -91,7 +91,9 @@ def _sources_block(ctx: SessionContext, doc: ExperienceDoc) -> str:
     rows = [
         source
         for source in ctx.sources
-        if (source.source_id in ids or doc.kind in {'summary', 'skills'}) and source.kind in ("resume", "supplement")
+        if (source.source_id in ids or doc.kind in {'summary', 'skills'}
+            or (doc.kind == 'awards' and source.kind == 'supplement'))
+        and source.kind in ("resume", "supplement")
     ]
     if not rows:
         return "（暂无）"

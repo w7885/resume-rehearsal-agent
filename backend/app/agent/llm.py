@@ -165,6 +165,8 @@ class DeepSeekClient:
         return payload
 
     async def _post(self, payload: dict[str, Any]) -> httpx.Response:
+        from app.postgres_execution_owner import check_dispatch
+        await asyncio.to_thread(check_dispatch)
         headers = {
             "Authorization": f"Bearer {self.settings.api_key}",
             "Content-Type": "application/json",

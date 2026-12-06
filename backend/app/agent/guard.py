@@ -402,6 +402,16 @@ def _question_violation(step: AskStep, state: GuardState) -> Violation | None:
     for number in _NUMBER.findall(text):
         if number not in compact:
             return Violation("question_new_number", "问题里不能出现事实中没有的数字")
+    if state.focus_doc is not None and re.search(r'这段(?:项目|经历)|这个项目|当前段落|项目名称待确认', question):
+        # Preserve concrete module/detail questions and existing rejection precedence.
+        known = supported_experience_slots(state.focus_doc,
+                                           source_texts=state.source_texts, source_kinds=state.source_kinds)
+        if (step.slot == 'responsibility' and 'responsibility' in known
+                and re.search(r'(?:你|本人).*?负责(?:哪|什么)', question)):
+            return Violation('question_known', '原文已明确本人职责，不要重新泛问负责哪部分；可询问尚未说明的具体做法，或根据现有事实改写。')
+        if (step.slot == 'action' and 'action' in known
+                and re.search(r'(?:你|本人|亲手).*?(?:做了(?:什么|哪些)|处理了(?:什么|哪个|哪些)|完成了(?:什么|哪个|哪些))', question)):
+            return Violation('question_known', '原文已有具体工作，不要重新泛问做过什么任务；如有必要只问尚未提供的实现细节，或根据现有事实改写。')
     return None
 
 

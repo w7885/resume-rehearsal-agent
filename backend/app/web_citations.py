@@ -166,6 +166,20 @@ def link_assistant(connection, session, message_id, ids):
                            (session['session_id'],message_id,reference_id))
 
 
+def _citation(row):
+    return {**_reference(row), 'matchStatus':'matched', 'hiringNotice':'招聘状态未核实，不代表当前在招。'}
+
+
+def assistant_citation_views(connection, session_id):
+    grouped = {}
+    for row in connection.execute('''SELECT l.message_id AS cited_message_id,e.*
+        FROM external_references e JOIN assistant_external_references l
+          ON l.session_id=e.session_id AND l.reference_id=e.reference_id
+        WHERE l.session_id=? ORDER BY e.rowid''', (session_id,)):
+        grouped.setdefault(row['cited_message_id'], []).append(_citation(row))
+    return grouped
+
+
 def citation_view(connection, session_id, *, suggestion_id=None, message_id=None):
     if suggestion_id is not None:
         rows = connection.execute('''SELECT e.* FROM external_references e JOIN suggestion_external_references l
@@ -175,7 +189,7 @@ def citation_view(connection, session_id, *, suggestion_id=None, message_id=None
         rows = connection.execute('''SELECT e.* FROM external_references e JOIN assistant_external_references l
             ON l.session_id=e.session_id AND l.reference_id=e.reference_id
             WHERE l.session_id=? AND l.message_id=? ORDER BY e.rowid''', (session_id,message_id))
-    return [{**_reference(row), 'matchStatus':'matched', 'hiringNotice':'招聘状态未核实，不代表当前在招。'} for row in rows]
+    return [_citation(row) for row in rows]
 
 
 def validate_adoption(connection, session, suggestion_id):

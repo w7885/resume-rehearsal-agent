@@ -227,9 +227,9 @@ def supported_experience_slots(
                 continue
             collective_only = (re.search(r'团队|小组|项目组|我们|全组', clause)
                                and not re.search(r'本人|我(?!们)|独立(?:负责|完成|实现|开发)', clause))
-            if not collective_only and re.search(r'(?:我|本人)?(?:独立)?负责\s*[^，,。；;\s]{2,}|(?:我|本人)独立(?:完成|实现|开发)', clause):
+            if not collective_only and re.search(r'(?:我|本人)?(?:独立)?负责\s*[^，,。；;\s]{2,}|(?:我|本人)(?:独立(?:完成|实现|开发)|使用|用|编写|实现|开发|完成)', clause):
                 slots.add('responsibility')
-            if re.search(r'(?:实现|完成|整理|编写|接入|排查|增加|归纳|合并|设计|开发|测试)\s*[^，,。；;\s]{2,}', clause):
+            if re.search(r'(?:实现|完成|整理|编写|接入|排查|增加|归纳|合并|设计|开发|测试)[^，,。；;\s]{2,}', re.sub(r'\s+', '', clause)):
                 slots.add('action')
             if (allow_effect and not re.search(r'目标|目的|旨在|希望|计划|预计|预期|有望|以便|用于|为了|以期|试图|尝试|期望|(?:以|为|来)(?:提升|提高|缩短|减少|降低|节省|避免|改善)', clause)
                     and re.search(r'(?:提升|提高|缩短|减少|降低|节省|避免|替代|改善)\s*[^，,。；;\s]{2,}', clause)):
@@ -246,6 +246,15 @@ def terse_answer(question: Question) -> bool:
     return (bool(quote) and question.answer_kind == "answered"
             and len(quote) <= TERSE_ANSWER_LENGTH
             and not re.search(r"没有|没|未|无", quote))
+
+
+def original_effect_absent(doc: ExperienceDoc) -> bool:
+    # Only a standalone explicit denial in this personal original suppresses
+    # questioning. Conditions, quotations, team claims and conflicting positive
+    # effects do not turn into a confirmed absence.
+    explicit = any(re.fullmatch(r'(?:目前|暂时)?(?:没有可确认的(?:实际)?效果|没有观察到(?:实际)?效果|未观察到(?:实际)?效果)', part.strip())
+                   for part in re.split(r'[。；;\n]', doc.raw_text))
+    return explicit and 'effect' not in supported_experience_slots(doc)
 
 
 def effect_state(doc: ExperienceDoc) -> Literal["confirmed", "followup", "absent", "missing"]:
@@ -267,6 +276,8 @@ def effect_state(doc: ExperienceDoc) -> Literal["confirmed", "followup", "absent
         and question.outcome in ("answered", "declined")
     ]
     if any(question.answer_kind in {'absent', 'refused'} for question in settled):
+        return 'absent'
+    if original_effect_absent(doc):
         return 'absent'
     if len(settled) >= 2:
         # 第二个回答只有“收到一条反馈”这类短句时，再给一次具体化追问；

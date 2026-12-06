@@ -6,14 +6,14 @@ from typing import Literal
 from app.draft_actions import join_markdown
 from app.repository import RepositoryError
 
-SECTION = re.compile(r'^(?:教育(?:经历|背景)|项目(?:经历|经验)|个人项目|个人经历|工作(?:经历|经验)|实习(?:经历|经验)|校园经历|实践经历|技能(?:证书|清单)?|专业技能|个人技能|获奖(?:经历|情况)|荣誉奖项|自我评价|个人总结|自我优势|个人优势|核心优势|个人简介|自我介绍|求职意向|基本信息|个人信息|联系方式|Education|Projects?|Experience|Skills|Summary|Profile)\s*[:：]?$', re.I)
+SECTION = re.compile(r'^(?:教育(?:经历|背景)|项目(?:经历|经验)|个人项目|个人经历|工作(?:经历|经验)|实习(?:经历|经验)|校园经历|实践经历|技能(?:证书|清单)?|专业技能|个人技能|获奖(?:经历|情况)|荣誉奖项|获奖与证书|奖项与证书|证书与奖项|资格证书|证书|自我评价|个人总结|自我优势|个人优势|核心优势|个人简介|自我介绍|求职意向|基本信息|个人信息|联系方式|Education|Projects?|Experience|Skills|Summary|Profile)\s*[:：]?$', re.I)
 SectionKind = Literal['project', 'work', 'profile', 'education', 'skills', 'summary', 'awards']
 SECTION_TYPES = {
     **{s: 'profile' for s in ('基本信息', '个人信息', '联系方式', '求职意向', 'profile')},
     **{s: 'education' for s in ('教育背景', '教育经历', 'education')},
     **{s: 'skills' for s in ('技能', '技能证书', '技能清单', '专业技能', '个人技能', 'skills')},
     **{s: 'summary' for s in ('自我评价', '个人总结', '自我优势', '个人优势', '核心优势', '个人简介', '自我介绍', 'summary')},
-    **{s: 'awards' for s in ('获奖经历', '获奖情况', '荣誉奖项')},
+    **{s: 'awards' for s in ('获奖经历', '获奖情况', '荣誉奖项', '获奖与证书', '奖项与证书', '证书与奖项', '资格证书', '证书')},
 }
 PROJECT = re.compile(r'^(?:项目(?:经历|经验)?\s*[一二三四五六七八九十0-9]+|第[一二三四五六七八九十0-9]+个项目)(?:\s*[:：、.．｜|—-].*|\s+.*)?$')
 DATE = re.compile(r'^\d{4}[.年/-]\d{1,2}.{0,20}[—–~～-].{0,20}[｜|]')

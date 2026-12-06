@@ -150,6 +150,7 @@ class ChatMessage(Mutation):
 
 class DeleteSession(Mutation):
     confirmed: StrictBool
+    deleteFeedback: StrictBool = False
 
     @field_validator("confirmed")
     @classmethod
@@ -314,7 +315,10 @@ def get_session(session_id: str, request: Request):
 
 @router.delete("/sessions/{session_id}")
 def delete_session(session_id: str, payload: DeleteSession, request: Request):
-    return _service(request).delete_session(session_id, payload.model_dump())
+    values = payload.model_dump()
+    if not values['deleteFeedback']:
+        values.pop('deleteFeedback')  # Preserve existing deletion request fingerprints.
+    return _service(request).delete_session(session_id, values)
 
 
 @router.patch('/sessions/{session_id}/title')
