@@ -181,7 +181,7 @@ class PostgresProtectionTests(unittest.TestCase):
                 rows = (await request('GET', listing))['json']['items']
                 self.assertEqual([row['id'] for row in rows], [feedback_id])
                 self.assertNotIn('submitterEmail', rows[0])
-                self.assertEqual((await request('GET', path))['json']['submitterEmail'], IDENTITY_B.email)
+                self.assertEqual((await request('GET', path))['json']['submitterEmail'], '[邮箱]')
 
                 with db.database(self.path) as c:
                     c.execute('ALTER TABLE feedback_history ADD CONSTRAINT reject_test_note CHECK (note <> \'已核对\')')
@@ -202,6 +202,92 @@ class PostgresProtectionTests(unittest.TestCase):
                 reopened = await request('PATCH', path, data={**change, 'status': 'pending', 'revision': 1})
                 self.assertEqual(reopened['json']['status'], 'pending')
 
+        asyncio.run(exercise())
+
+    def test_message_feedback_retry_snapshot_and_account_isolation(self):
+        from uuid import uuid4
+        from app.main import create_app
+        from test_api import request_asgi
+        from test_auth import IDENTITY_A, IDENTITY_B, SETTINGS
+
+        async def exercise():
+            with patch('app.auth.RemoteSettings.from_environment', return_value=SETTINGS):
+                app = create_app(self.path)
+            async with app.router.lifespan_context(app):
+                async def request(method, path, *, identity=IDENTITY_B, data=None):
+                    with patch('app.auth.verify_user', return_value=identity):
+                        return await request_asgi(app, method, path, headers={
+                            'host': SETTINGS.public_host, 'authorization': 'Bearer synthetic',
+                        }, data=data)
+
+                session = (await request('POST', '/api/chat/sessions', data={'requestId': 'feedback-session'}))['json']['data']
+                sid = session['sessionId']
+                with db.database(self.path) as connection, db.transaction(connection):
+                    connection.execute("INSERT INTO messages(message_id,session_id,role,content) VALUES ('feedback-reply',?,'assistant','构造回复全文')", (sid,))
+                item = {'submissionId': str(uuid4()), 'category': 'suggestion', 'description': '需要说明限制',
+                        'messageContext': {'sessionId': sid, 'messageId': 'feedback-reply', 'rating': 'bad', 'excerpt': '回复全文'}}
+                self.assertEqual((await request('POST', '/api/feedback', identity=IDENTITY_A, data=item))['status'], 404)
+                self.assertEqual((await request('POST', '/api/feedback', data=item))['status'], 201)
+                self.assertEqual((await request('POST', '/api/feedback', data=item))['status'], 201)
+                self.assertEqual((await request('POST', '/api/feedback', data={**item, 'description': '不同说明'}))['status'], 409)
+                path = '/api/admin/feedback/' + item['submissionId']
+                self.assertEqual((await request('GET', path))['status'], 403)
+                deleted = await request('DELETE', '/api/sessions/' + sid, data={
+                    'requestId': 'delete-feedback-session', 'expectedStateRevision': session['stateRevision'], 'confirmed': True})
+                self.assertEqual(deleted['status'], 200, deleted)
+                self.assertEqual((await request('POST', '/api/feedback', data=item))['status'], 201)
+                saved = (await request('GET', path, identity=IDENTITY_A))['json']
+                self.assertEqual(saved['messageContext']['content'], '回复全文')
+                from datetime import datetime, timedelta, timezone
+                now = datetime.now(timezone.utc)
+                with db.database(self.path) as connection:
+                    connection.execute('UPDATE user_feedback SET created_at=? WHERE id=?', (now-timedelta(days=30), item['submissionId']))
+                    connection.execute("INSERT INTO feedback_history(feedback_id,revision,actor_id,old_status,new_status,note) VALUES (?,1,?,'pending','resolved','旧记录')",
+                                       (item['submissionId'], IDENTITY_A.id))
+                with patch('app.feedback.cutoff', return_value=now-timedelta(days=30)):
+                    with db.database(self.path) as connection:
+                        connection.execute('UPDATE user_feedback SET created_at=? WHERE id=?', (now-timedelta(days=30)+timedelta(microseconds=1), item['submissionId']))
+                    self.assertEqual((await request('GET', path, identity=IDENTITY_A))['status'], 200)
+                    with db.database(self.path) as connection:
+                        connection.execute('UPDATE user_feedback SET created_at=? WHERE id=?', (now-timedelta(days=30), item['submissionId']))
+                    self.assertEqual((await request('GET', path, identity=IDENTITY_A))['status'], 404)
+                    self.assertEqual((await request('PATCH', path, identity=IDENTITY_A,
+                                                   data={'status':'resolved','note':'不应更新','revision':0}))['status'], 404)
+                    self.assertEqual((await request('GET', '/api/admin/feedback', identity=IDENTITY_A))['json']['items'], [])
+                second = (await request('POST', '/api/chat/sessions', data={'requestId':'second-feedback-session'}))['json']['data']
+                with db.database(self.path) as connection:
+                    connection.execute("INSERT INTO messages(message_id,session_id,role,content) VALUES ('second-feedback-reply',?,'assistant','联系 a@example.test，13800138000')", (second['sessionId'],))
+                second_item = {**item, 'submissionId':str(uuid4()), 'description':'联系 13800138000',
+                               'messageContext':{'sessionId':second['sessionId'],'messageId':'second-feedback-reply','rating':'good','excerpt':'联系 [邮箱]，[手机号]'}}
+                self.assertEqual((await request('POST','/api/feedback',data=second_item))['status'], 201)
+                forged = {**second_item, 'submissionId':str(uuid4()), 'messageContext':{**second_item['messageContext'],'excerpt':'伪造片段'}}
+                self.assertEqual((await request('POST','/api/feedback',data=forged))['status'], 422)
+                with db.database(self.path, read_only=True) as connection:
+                    row = connection.execute('SELECT description,message_context_json FROM user_feedback WHERE id=?', (second_item['submissionId'],)).fetchone()
+                    self.assertEqual(row['description'], '联系 [手机号]')
+                    self.assertNotIn('13800138000', row['message_context_json'])
+                    self.assertNotIn('a@example.test', row['message_context_json'])
+                deletion = {'requestId':'delete-linked-feedback','expectedStateRevision':second['stateRevision'],'confirmed':True,'deleteFeedback':True}
+                self.assertEqual((await request('DELETE','/api/sessions/'+second['sessionId'],identity=IDENTITY_A,data=deletion))['status'], 404)
+                with db.database(self.path) as connection:
+                    connection.execute("ALTER TABLE request_log ADD CONSTRAINT feedback_delete_rollback CHECK (request_id <> 'delete-linked-feedback')")
+                try:
+                    self.assertEqual((await request('DELETE','/api/sessions/'+second['sessionId'],data=deletion))['status'], 503)
+                    with db.database(self.path, read_only=True) as connection:
+                        self.assertEqual(connection.execute('SELECT count(*) FROM user_feedback WHERE id=?',(second_item['submissionId'],)).fetchone()[0],1)
+                        self.assertEqual(connection.execute('SELECT count(*) FROM sessions WHERE session_id=?',(second['sessionId'],)).fetchone()[0],1)
+                finally:
+                    with db.database(self.path) as connection:
+                        connection.execute('ALTER TABLE request_log DROP CONSTRAINT feedback_delete_rollback')
+                self.assertEqual((await request('DELETE','/api/sessions/'+second['sessionId'],data=deletion))['status'], 200)
+                self.assertEqual((await request('DELETE','/api/sessions/'+second['sessionId'],data=deletion))['status'], 200)
+                with db.database(self.path) as connection:
+                    self.assertEqual(connection.execute('SELECT count(*) FROM user_feedback WHERE id=?',(second_item['submissionId'],)).fetchone()[0],0)
+                    connection.execute('DELETE FROM user_feedback WHERE created_at<=?', (now-timedelta(days=30),))
+                    self.assertEqual(connection.execute('SELECT count(*) FROM feedback_history').fetchone()[0],0)
+                with db.database(self.path, read_only=True) as connection:
+                    self.assertEqual(connection.execute('SELECT count(*) FROM user_feedback').fetchone()[0], 0)
+                    self.assertEqual(connection.execute('SELECT count(*) FROM messages WHERE session_id=?', (sid,)).fetchone()[0], 0)
         asyncio.run(exercise())
 
     def test_admin_overview_and_account_lookup(self):
@@ -253,7 +339,7 @@ class PostgresProtectionTests(unittest.TestCase):
                     item_id = str(uuid4())
                     with db.database(self.path) as c:
                         c.execute('''INSERT INTO user_feedback (id, submitter_id, submitter_email, category, description, created_at)
-                                     VALUES (?, ?, ?, 'bug', 'Old feedback', '2026-10-01T00:00:00Z')''',
+                                     VALUES (?, ?, ?, 'bug', 'Old feedback', CURRENT_TIMESTAMP)''',
                                   (item_id, IDENTITY_B.id, IDENTITY_B.email))
                     with patch('app.admin.beijing_today', return_value=date(2026, 11, 13)):
                         payload = (await request('GET', overview))['json']
@@ -331,6 +417,9 @@ class PostgresProtectionTests(unittest.TestCase):
 def load_tests(loader, tests, pattern):
     import test_stream_keepalive
     import test_route_nonblocking
+    import test_start_nonblocking
+    import test_conversation_batch
+    import test_award_supplement
     if not URL:
         return tests
     import test_repository, test_api, test_proposal_snapshot, test_web_storage, test_agent_integration, test_auth
@@ -345,6 +434,10 @@ def load_tests(loader, tests, pattern):
         (test_agent_integration.BudgetIntegrationTests, setup_api, set()),
         (test_stream_keepalive.StreamKeepaliveTests, setup_api, set()),
         (test_route_nonblocking.RouteReadTests, setup_api, set()),
+        (test_start_nonblocking.StartPreparationTests, setup_api, set()),
+        (test_conversation_batch.ConversationBatchTests, setup_api, set()),
+        (test_conversation_batch.AssistantBatchTests, setup_api, set()),
+        (test_award_supplement.AwardHostTests, setup_api, set()),
     ]
     for base, setup, exclude in cases:
         overrides = {'setUp': setup}

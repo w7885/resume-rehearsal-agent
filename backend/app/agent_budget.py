@@ -4,14 +4,16 @@ from uuid import uuid4
 
 from app.db import database, transaction
 from app.repository import RepositoryError
+from app.postgres_execution_owner import CURRENT_EXECUTION, bound_execution
 
 
 class ProjectBudget:
-    def __init__(self, path, run_id, limit_cents=3000):
+    def __init__(self, path, run_id, limit_cents=3000, *, execution_binding=None):
         if type(limit_cents) is not int or not 1 <= limit_cents <= 3000:
             raise RepositoryError('invalid_input', '项目预算必须在 1～3000 分之间。')
         self.path, self.run_id, self.limit = path, run_id, limit_cents
         self.pending = []
+        self.execution_binding = execution_binding or CURRENT_EXECUTION.get()
 
     def _account(self, connection):
         legacy = 0
@@ -34,6 +36,7 @@ class ProjectBudget:
             WHERE budget_id='project'""", (delta, legacy, legacy, self.limit, self.limit))
         return connection.execute("SELECT * FROM model_budget_accounts WHERE budget_id='project'").fetchone()
 
+    @bound_execution
     def status(self):
         with database(self.path) as connection, transaction(connection):
             account = self._account(connection)
@@ -42,6 +45,7 @@ class ProjectBudget:
             return {'limitCents': account['limit_cents'], 'spentCents': account['spent_cents'],
                     'reservedCents': reserved, 'remainingCents': max(0, account['limit_cents'] - account['spent_cents'] - reserved)}
 
+    @bound_execution
     def reserve_request(self, reservation_id, cents):
         """Claim one named request, without joining the legacy model FIFO."""
         if not isinstance(reservation_id, str) or not 1 <= len(reservation_id) <= 256 or type(cents) is not int or not 1 <= cents <= 3000:
@@ -60,6 +64,7 @@ class ProjectBudget:
                                (reservation_id, self.run_id, cents))
             return True
 
+    @bound_execution
     def settle_request(self, reservation_id, actual_cents=None):
         """Settle the specified request once. Unknown costs consume its upper bound."""
         if actual_cents is not None and (type(actual_cents) is not int or actual_cents < 0):
@@ -79,6 +84,7 @@ class ProjectBudget:
             connection.execute("UPDATE model_budget_accounts SET spent_cents=spent_cents+? WHERE budget_id='project'", (charge,))
             return {'reservationId': reservation_id, 'status': status, 'chargedCents': charge}
 
+    @bound_execution
     async def reserve(self, cents):
         if type(cents) is not int or cents < 1:
             raise RepositoryError('invalid_input', '预算预留金额无效。')
@@ -100,6 +106,7 @@ class ProjectBudget:
     async def charge_unknown(self, run_id, reserved_cents):
         self._settle(None)
 
+    @bound_execution
     def _settle(self, actual):
         if not self.pending:
             return
@@ -115,7 +122,14 @@ class ProjectBudget:
 
     async def close_unknown(self):
         while self.pending:
-            self._settle(None)
+            try:
+                self._settle(None)
+            except RepositoryError as error:
+                if error.code != 'execution_unavailable':
+                    raise
+                # Leave durable reservations for the replacement owner. Clearing
+                # this in-memory FIFO neither erases nor settles their records.
+                self.pending.clear()
 
     def snapshot(self):
         value = self.status()

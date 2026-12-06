@@ -37,7 +37,9 @@ async def request_asgi(app, method, url, *, data=None, body=None, headers=None, 
     async def receive():
         if parts:
             return {"type": "http.request", "body": parts.pop(0), "more_body": bool(parts)}
-        return {"type": "http.disconnect"}
+        # End of the request body is not a disconnected client. Individual
+        # transport-failure tests supply their own explicit disconnect signal.
+        await asyncio.Event().wait()
 
     async def send(message):
         responses.append(message)
@@ -122,13 +124,14 @@ class ApiTests(unittest.TestCase):
     def test_create_request_is_idempotent_even_after_application_restart(self):
         payload = {"direction": "开发实习", "requestId": "create-stable"}
         first = self.request("POST", "/api/sessions", data=payload)
+        # A restart releases the old application's ownership before startup.
+        self.runner.run(self.lifecycle.__aexit__(None, None, None))
         restarted = create_app(self.path)
         lifecycle = restarted.router.lifespan_context(restarted)
         self.runner.run(lifecycle.__aenter__())
-        try:
-            second = self.runner.run(request_asgi(restarted, "POST", "/api/sessions", data=payload))
-        finally:
-            self.runner.run(lifecycle.__aexit__(None, None, None))
+        self.lifecycle = lifecycle
+        self.app = restarted
+        second = self.runner.run(request_asgi(restarted, "POST", "/api/sessions", data=payload))
         self.assertEqual(second["json"], first["json"])
         self.assertEqual(self.count("sessions"), 1)
 

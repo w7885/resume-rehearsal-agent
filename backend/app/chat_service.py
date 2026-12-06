@@ -15,15 +15,20 @@ def material_view(repo, row, session):
             "current": row["use_status"] != "history" and row["resume_generation"] == session["current_resume_generation"]}
 
 
-def message_view(repo, connection, row, session, sequence):
+def message_view(repo, connection, row, session, sequence, *, attachment_rows=None, assistant_views=None):
     from app.assistant_service import metadata_view
-    attachments = [material_view(repo, attachment, session) for attachment in connection.execute(
-        f"SELECT {MATERIAL_COLUMNS} FROM chat_message_attachments c JOIN attachments a ON a.session_id = c.session_id AND a.attachment_id = c.attachment_id WHERE c.session_id = ? AND c.message_id = ? ORDER BY c.position",
-        (session["session_id"], row["message_id"]))]
+    # A supplied empty list means the batch found no attachments. Single-message
+    # saves keep the existing lookup when no batch was supplied.
+    if attachment_rows is None:
+        attachment_rows = connection.execute(
+            f"SELECT {MATERIAL_COLUMNS} FROM chat_message_attachments c JOIN attachments a ON a.session_id = c.session_id AND a.attachment_id = c.attachment_id WHERE c.session_id = ? AND c.message_id = ? ORDER BY c.position",
+            (session["session_id"], row["message_id"]))
+    attachments = [material_view(repo, attachment, session) for attachment in attachment_rows]
     return {**repo._message(row), "sequence": sequence, "inputChannel": row["input_channel"],
             "historical": row["use_status"] != "active" or row["resume_generation"] != session["current_resume_generation"],
             "attachments": attachments,
-            "assistant": metadata_view(repo,connection,session,row['message_id']) if row['role']=='assistant' else None}
+            "assistant": (assistant_views.get(row['message_id']) if assistant_views is not None else
+                          metadata_view(repo,connection,session,row['message_id'])) if row['role']=='assistant' else None}
 
 
 def create_chat_session(repo):
@@ -36,10 +41,28 @@ def read_conversation(repo, context):
     from app.original_draft import read_original_draft
     repo._user_path(context)
     with repo._operation(context) as (connection, session):
-        messages = [message_view(repo, connection, row, session, sequence)
-                    for sequence, row in enumerate(connection.execute("SELECT * FROM messages WHERE session_id = ? ORDER BY rowid", (context.session_id,)), 1)]
-        materials = [material_view(repo, row, session) for row in connection.execute(
-            f"SELECT {MATERIAL_COLUMNS} FROM attachments a WHERE a.session_id = ? ORDER BY coalesce(a.reading_order,a.original_order), a.original_order, a.attachment_id", (context.session_id,))]
+        message_rows = list(connection.execute("SELECT * FROM messages WHERE session_id = ? ORDER BY rowid", (context.session_id,)))
+        material_rows = list(connection.execute(
+            f"SELECT {MATERIAL_COLUMNS} FROM attachments a WHERE a.session_id = ? ORDER BY coalesce(a.reading_order,a.original_order), a.original_order, a.attachment_id", (context.session_id,)))
+        material_by_id = {row['attachment_id']: row for row in material_rows}
+        attachments_by_message = {}
+        if message_rows:
+            for link in connection.execute("""SELECT c.message_id, c.attachment_id
+                FROM chat_message_attachments c JOIN attachments a
+                  ON a.session_id = c.session_id AND a.attachment_id = c.attachment_id
+                WHERE c.session_id = ? ORDER BY c.message_id, c.position""", (context.session_id,)):
+                # A concurrent upload may become visible after the material read
+                # under READ COMMITTED. Keep this response within the loaded set.
+                if link['attachment_id'] in material_by_id:
+                    attachments_by_message.setdefault(link['message_id'], []).append(material_by_id[link['attachment_id']])
+        from app.assistant_service import conversation_metadata
+        assistant_views = conversation_metadata(repo, connection, session) if any(row['role'] == 'assistant' for row in message_rows) else {}
+        messages = [message_view(repo, connection, row, session, sequence,
+                                 attachment_rows=attachments_by_message.get(row['message_id'], []),
+                                 assistant_views=assistant_views)
+                    for sequence, row in enumerate(message_rows, 1)]
+        # Format each occurrence independently, preserving mutable response objects.
+        materials = [material_view(repo, row, session) for row in material_rows]
         # Expose a single delivery notice, never the internal issue checklist.
         conflict = connection.execute("SELECT 1 FROM issues WHERE session_id = ? AND resume_generation = ? AND kind = 'conflict' AND status != 'resolved' LIMIT 1",
                                       (context.session_id, session["current_resume_generation"])).fetchone()

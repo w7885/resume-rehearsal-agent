@@ -123,8 +123,10 @@ class Cursor:
 class Connection:
     dialect = 'postgresql'
 
-    def __init__(self, raw):
+    def __init__(self, raw, target=None):
         self.raw = raw
+        self.target = target
+        self.execution_binding = None
 
     @property
     def in_transaction(self):
@@ -133,6 +135,12 @@ class Connection:
 
     def execute(self, statement, parameters=None):
         import psycopg
+        from app.postgres_execution_owner import CURRENT_EXECUTION, unavailable
+        binding = CURRENT_EXECUTION.get()
+        command = statement.lstrip().split(None, 1)[0].upper()
+        if binding is not None and command in {'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'ALTER', 'DROP', 'TRUNCATE', 'GRANT', 'REVOKE', 'DO'}:
+            if self.execution_binding is not binding or not self.in_transaction:
+                raise unavailable()
         try:
             return Cursor(self.raw.execute(_sql(statement, parameters), parameters))
         except psycopg.IntegrityError:
@@ -185,7 +193,7 @@ def connect(target, *, read_only=False):
         if raw is None:
             raw = psycopg.connect(target, autocommit=True, row_factory=_row_factory,
                                  connect_timeout=10, prepare_threshold=None)
-            connection = Connection(raw)
+            connection = Connection(raw, target)
             connection.execute('SET search_path = resume_app, pg_catalog')
             connection.execute("SET statement_timeout = '30s'")
             connection.execute("SET lock_timeout = '5s'")
@@ -195,7 +203,7 @@ def connect(target, *, read_only=False):
         if raw is not None:
             raw.close()
         raise sqlite3.OperationalError('PostgreSQL connection unavailable; check private configuration.') from None
-    connection = Connection(raw)
+    connection = Connection(raw, target)
     try:
         yield connection
     finally:
@@ -216,8 +224,15 @@ def transaction(connection):
     connection.execute('BEGIN ISOLATION LEVEL READ COMMITTED')
     try:
         connection.execute('SELECT pg_advisory_xact_lock(?)', (WRITE_LOCK,))
+        from app.postgres_execution_owner import CURRENT_EXECUTION
+        binding = CURRENT_EXECUTION.get()
+        if binding is not None:
+            binding.validate(connection)
+            connection.execution_binding = binding
         yield connection
         connection.commit()
     except BaseException:
         connection.rollback()
         raise
+    finally:
+        connection.execution_binding = None

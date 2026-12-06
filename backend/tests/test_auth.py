@@ -149,6 +149,7 @@ class AuthenticationTests(unittest.TestCase):
         with patch('app.auth.RemoteSettings.from_environment', return_value=replace(SETTINGS, emails=frozenset(), access_mode='open')):
             opened = create_app(self.path)
         old_app = self.app
+        self.runner.run(self.lifecycle.__aexit__(None, None, None))
         lifecycle = opened.router.lifespan_context(opened)
         self.runner.run(lifecycle.__aenter__())
         self.app = opened
@@ -167,6 +168,8 @@ class AuthenticationTests(unittest.TestCase):
         finally:
             self.app = old_app
             self.runner.run(lifecycle.__aexit__(None, None, None))
+            self.lifecycle = old_app.router.lifespan_context(old_app)
+            self.runner.run(self.lifecycle.__aenter__())
 
     def test_cross_account_paths_materials_runs_and_mutations_are_rejected(self):
         sid = self.create()

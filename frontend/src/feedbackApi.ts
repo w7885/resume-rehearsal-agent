@@ -6,7 +6,7 @@ export type Category = keyof typeof categories;
 export type Status = keyof typeof statuses;
 export type FeedbackItem = { id: string; category: Category; summary: string; status: Status; createdAt: string };
 export type FeedbackDetail = Omit<FeedbackItem, 'summary'> & {
-  messageContext?: { sessionId: string; messageId: string; rating: 'good' | 'bad'; content: string } | null;
+  messageContext?: { sessionId: string; messageId: string; rating: 'good' | 'bad'; content: string; storageScope?: 'excerpt' } | null;
   description: string;
   submitterEmail: string;
   note: string;

@@ -8,11 +8,11 @@ import hashlib
 import json
 import logging
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from time import perf_counter
 from uuid import uuid4
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -25,6 +25,7 @@ from app.business_service import BusinessService
 from app.db import database, transaction
 from app.material_tools import MaterialTools
 from app.repository import Repository, RepositoryError, RequestContext
+from app.postgres_execution_owner import bound_execution, CURRENT_EXECUTION
 
 
 logger = logging.getLogger('uvicorn.error')
@@ -86,6 +87,9 @@ class AgentHost:
         self.service, self.repo = service, service.repository
         self.client_factory = client_factory
         self.active = {}
+        self.preparations = {}
+        self.start_gates = {}
+        self.execution_binding = self.repo.execution_binding
         self.web_service_factory = None  # trusted test injection, never an HTTP input
 
     @property
@@ -108,10 +112,12 @@ class AgentHost:
             limit = int(os.getenv('AGENT_PROJECT_LIMIT_CENTS', '3000'))
         except ValueError:
             raise RepositoryError('invalid_input', '项目预算配置无效。') from None
-        return ProjectBudget(self.repo.path, run_id, limit)
+        return ProjectBudget(self.repo.path, run_id, limit, execution_binding=self.execution_binding)
 
-    def recover(self):
-        with database(self.repo.path) as connection, transaction(connection):
+    @bound_execution
+    def recover(self, connection=None):
+        with (database(self.repo.path) if connection is None else nullcontext(connection)) as connection, \
+                (transaction(connection) if not connection.in_transaction else nullcontext()):
             connection.execute("UPDATE runs SET status='interrupted',error_code='host_restarted' WHERE status='running'")
             connection.execute("UPDATE sessions SET status='interrupted' WHERE status='running'")
             connection.execute("UPDATE agent_run_requests SET status='interrupted',outcome='host_restarted' WHERE status='running'")
@@ -129,17 +135,42 @@ class AgentHost:
                     value.update(status='interrupted', outcome='host_restarted')
                     _put(connection, row['session_id'], row['key'], value)
 
+    @bound_execution
     def start(self, sid, payload):
+        return self._register_start(*self._prepare_start(sid, payload, control_active=self._control_active(sid)))
+
+    async def start_async(self, sid, payload, *, disconnected=None):
+        from app.agent_start import start
+        return await start(self, sid, payload, disconnected=disconnected)
+
+    async def drain_preparations(self):
+        from app.agent_start import drain
+        await drain(self)
+
+    def cancel_preparations(self):
+        for cancelled in list(self.preparations.values()):
+            cancelled.set()
+
+    def _control_active(self, sid):
+        return any(key[0] == sid and getattr(runtime, 'control_event', False)
+                   and runtime.task and not runtime.task.done() for key, runtime in list(self.active.items()))
+
+    @bound_execution
+    def _prepare_start(self, sid, payload, *, control_active=False, cancelled=None):
+        def check_cancelled():
+            if cancelled is not None and cancelled.is_set():
+                raise RepositoryError('cancelled', '本次分析准备已取消。')
+        check_cancelled()
         digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         with self.repo._operation(RequestContext(sid), write=True) as (connection, session):
             old = connection.execute('SELECT * FROM agent_run_requests WHERE session_id=? AND request_id=?', (sid,payload['requestId'])).fetchone()
             if old:
                 if old['request_hash'] != digest:
                     raise RepositoryError('request_conflict', '同一分析请求不能更换消息或版本。')
-                return dict(old), False
+                return dict(old), False, None
             old = connection.execute('SELECT * FROM agent_run_requests WHERE session_id=? AND user_message_id=?', (sid,payload['userMessageId'])).fetchone()
             if old:
-                return dict(old), False
+                return dict(old), False, None
             if not self.enabled:
                 raise RepositoryError('agent_unavailable', '分析尚未启用，消息与当前稿仍已保存在本机。')
             if session['mode'] != 'local':
@@ -148,8 +179,7 @@ class AgentHost:
             self.repo._check_context(connection,context)
             user_turn(connection,context,session,payload['userMessageId'])
             from app.web_control import running, consume_for_message
-            if running(connection, sid) or any(key[0] == sid and getattr(runtime, 'control_event', False)
-                    and runtime.task and not runtime.task.done() for key, runtime in list(self.active.items())):
+            if running(connection, sid) or control_active:
                 raise RepositoryError('run_busy', '本会话的联网接续尚未结束。')
             budget=self.budget()
             account=budget._account(connection)
@@ -163,9 +193,16 @@ class AgentHost:
             connection.execute('INSERT INTO agent_run_requests VALUES (?,?,?,?,?,?,\'running\',NULL,?)', (sid,payload['requestId'],payload['userMessageId'],digest,run_id,run_id,session['current_resume_generation']))
             row = dict(connection.execute('SELECT * FROM agent_run_requests WHERE session_id=? AND request_id=?', (sid,payload['requestId'])).fetchone())
             consume_for_message(connection, session)
-        runtime = Runtime(self,row,RequestContext(sid,payload['expectedStateRevision'],run_id,generation))
+            check_cancelled()
+        return row, True, RequestContext(sid,payload['expectedStateRevision'],run_id,generation)
+
+    def _register_start(self, row, created, context):
+        if not created:
+            return row, False
+        sid = context.session_id
+        runtime = Runtime(self,row,context)
         for (old_sid,_), previous in list(self.active.items()):
-            if old_sid==sid and previous.task and previous.context.expected_state_revision!=payload['expectedStateRevision']:
+            if old_sid==sid and previous.task and previous.context.expected_state_revision!=context.expected_state_revision:
                 previous.task.cancel()
         self.active[(sid,row['request_id'])] = runtime
         return row, True
@@ -189,6 +226,7 @@ class AgentHost:
             events = [json.loads(r[0]) for r in connection.execute('SELECT payload_json FROM agent_stream_events WHERE session_id=? AND request_id=? ORDER BY sequence', (sid,request_id))]
             return {'requestId': request_id, 'runId': row['root_run_id'], 'status': row['status'], 'outcome': row['outcome'], 'events': events}
 
+    @bound_execution
     async def cancel(self, run_id):
         from app.auth import current_user
         if current_user.get() is not None:
@@ -321,6 +359,7 @@ class HostAdapter(ARepoAdapter):
 class Runtime:
     def __init__(self, host, row, context):
         self.host,self.repo,self.service = host,host.repo,host.service
+        self.execution_binding = host.execution_binding or CURRENT_EXECUTION.get()
         self.sid,self.request_id,self.user_id = row['session_id'],row['request_id'],row['user_message_id']
         self.context,self.task = context,None
         self.cancel_reason = None
@@ -337,6 +376,7 @@ class Runtime:
         self.web_ownership = None
         self._reminded_this_run = False
 
+    @bound_execution
     def _emit(self, kind, payload, connection=None):
         if connection is None:
             with self.repo._operation(self.context,write=True) as (c,_):
@@ -353,6 +393,7 @@ class Runtime:
         connection.execute('INSERT INTO agent_stream_events VALUES (?,?,?,?,?)', (self.sid,self.request_id,sequence,self.context.run_id,json.dumps(event,ensure_ascii=False)))
         return event
 
+    @bound_execution
     def _reply(self, text, kind='reply', ids=(), materials=None, external_reference_ids=None):
         self.serial += 1
         key = hashlib.sha256(f'{self.request_id}:{self.serial}'.encode()).hexdigest()
@@ -378,6 +419,7 @@ class Runtime:
         self.waiting = self.waiting or kind != 'reply'
         return result
 
+    @bound_execution
     def _continue(self):
         with self.repo._operation(RequestContext(self.sid),write=True) as (connection,session):
             row = connection.execute('SELECT * FROM agent_run_requests WHERE session_id=? AND request_id=?', (self.sid,self.request_id)).fetchone()
@@ -893,6 +935,7 @@ class Runtime:
                                'feedback': item.feedback or ''}]}
         return self._apply_decision(turn, candidates, data)
 
+    @bound_execution
     async def run(self):
         try:
             outcome='completed'
@@ -970,6 +1013,7 @@ class Runtime:
                 self.host.active.pop((self.sid,self.request_id),None)
                 self.queue.put_nowait(None)
 
+    @bound_execution
     def finish(self,status,outcome,check=True):
         with database(self.repo.path) as connection, transaction(connection):
             row=connection.execute('SELECT * FROM agent_run_requests WHERE session_id=? AND request_id=?',(self.sid,self.request_id)).fetchone()
@@ -990,8 +1034,8 @@ def create_agent_router(host):
     router=APIRouter()
 
     @router.post('/api/sessions/{session_id}/runs')
-    async def start(session_id:str,body:RunInput):
-        row,created=host.start(session_id,body.model_dump())
+    async def start(session_id:str,body:RunInput,request:Request):
+        row,created=await host.start_async(session_id,body.model_dump(),disconnected=request.is_disconnected)
         return managed_events(session_id, body, row, created)
 
     @router.get('/api/sessions/{session_id}/web-continuation')
@@ -1015,6 +1059,7 @@ def create_agent_router(host):
             if runtime:
                 runtime.task=asyncio.create_task(run_with_deadline(runtime))
                 finished=False
+                last_sequence=0
                 try:
                     while True:
                         try:
@@ -1027,12 +1072,24 @@ def create_agent_router(host):
                         if event is None:
                             break
                         finished = finished or event['type'] == 'done'
+                        last_sequence = max(last_sequence, event.get('sequence', 0))
                         yield f"event: {event['type']}\ndata: {json.dumps(event,ensure_ascii=False)}\n\n"
                     # run() 的 finally 先投递 None 再抛出异常，所以任务结束不等于客户端拿到了结果。
                     failure=(await asyncio.gather(runtime.task,return_exceptions=True))[0]
                     if isinstance(failure,BaseException) and not isinstance(failure,asyncio.CancelledError):
                         logger.error('agent run ended before a final event',exc_info=(type(failure),failure,failure.__traceback__))
                     if not finished:
+                        if getattr(failure, 'code', None) == 'execution_unavailable' or runtime.cancel_reason == 'execution_unavailable':
+                            # Execution was fenced: report a terminal transport
+                            # event without persisting from the obsolete owner.
+                            payload = {'code':'execution_unavailable','message':'分析服务已切换，请重新连接后重试。'}
+                            base = {'schemaVersion':'0.1','sessionId':session_id,'requestId':body.requestId,
+                                    'runId':runtime.context.run_id,'generation':runtime.context.generation,
+                                    'mode':'mock' if host.client_factory else 'live'}
+                            for offset, kind, value in ((1,'error',payload),(2,'done',{'outcome':'interrupted'})):
+                                event = {**base,'sequence':last_sequence+offset,'type':kind,'payload':value}
+                                yield f"event: {kind}\ndata: {json.dumps(event,ensure_ascii=False)}\n\n"
+                            return
                         # 最后兜底：不能在缺少 done 的情况下结束请求，否则会话会永久停在 running。
                         try:
                             event=runtime.finish('failed','agent_failed',check=False)
@@ -1046,7 +1103,7 @@ def create_agent_router(host):
                         cancel_runtime(runtime, 'client_disconnected')
                     await asyncio.gather(runtime.task,return_exceptions=True)
             else:
-                value=host.snapshot(session_id,row['request_id'])
+                value=await asyncio.to_thread(host.snapshot,session_id,row['request_id'])
                 for event in value['events']:
                     event={**event,'requestId':body.requestId,'payload':{**event['payload'],'canonicalRequestId':row['request_id']}}
                     yield f"event: {event['type']}\ndata: {json.dumps(event,ensure_ascii=False)}\n\n"
@@ -1064,6 +1121,9 @@ def create_agent_router(host):
                     elif runtime and getattr(runtime, 'control_event', False):
                         runtime.finish('interrupted', 'client_disconnected', check=False)
                         host.active.pop((session_id, row['request_id']), None)
+                    elif runtime:
+                        from app.agent_start import discard
+                        await discard(host, row, runtime.context, 'client_disconnected')
         return ManagedStream(events(),media_type='text/event-stream',headers={'Cache-Control':'no-cache','X-Accel-Buffering':'no'})
 
     @router.get('/api/sessions/{session_id}/agent-requests/{request_id}')

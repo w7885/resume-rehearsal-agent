@@ -15,6 +15,7 @@ POSTGRES_MIGRATIONS = (
     (17, BASELINE.with_name('postgres_017_account_profiles.sql')),
     (18, BASELINE.with_name('postgres_018_feedback.sql')),
     (19, BASELINE.with_name('postgres_019_message_feedback.sql')),
+    (20, BASELINE.with_name('postgres_020_execution_owner.sql')),
 )
 
 

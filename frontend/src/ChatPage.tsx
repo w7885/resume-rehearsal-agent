@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Icon } from './ChatIcons';
 import ChatMessageActions from './ChatMessageActions';
+import { MessageFeedbackStore } from './messageFeedback';
 import * as api from './api';
 import { WebSettingsController } from './webSettings';
 import { WebContinuationController } from './webContinuation';
@@ -44,6 +45,7 @@ function MessageText({ content, role }: { content: string; role: 'user' | 'assis
 
 export default function ChatPage({ onOpenSettings }: { onOpenSettings?: () => void }) {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [messageFeedback] = useState(() => new MessageFeedbackStore());
   const [historyNow, setHistoryNow] = useState(() => new Date());
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
@@ -510,11 +512,12 @@ export default function ChatPage({ onOpenSettings }: { onOpenSettings?: () => vo
     setDeleteTarget(null); setDeleteError('');
     requestAnimationFrame(() => document.getElementById(`session-actions-${sid}`)?.focus());
   };
-  const confirmDelete = async () => {
+  const confirmDelete = async (deleteFeedback: boolean) => {
     if (!deleteTarget || locked.current || pendingRef.current || sending) return;
     const target = deleteTarget;
     locked.current = true; setDeleting(true); setDeleteError('');
     try {
+      target.operation.setDeleteFeedback(deleteFeedback);
       await target.operation.run();
       const sid = target.session.sessionId;
       forgetDeletedSession(sid);
@@ -654,7 +657,7 @@ export default function ChatPage({ onOpenSettings }: { onOpenSettings?: () => vo
       </header>
       <div className="cp-thread" ref={thread}>
         {loading && !conversation && <p className="cp-live-system" role="status">{workspaceCopy.loading}</p>}
-        {conversation?.messages.length ? <div className="cp-message-list"><div className="cp-chat-date">已保存的原始对话</div>{conversation.messages.filter(message => message.attachments.length || message.assistant?.sourceRefs.length || message.assistant?.externalReferences?.length || !isLegacySegmentAnnouncement(message.content, message.role)).map(message => <article key={message.messageId} className={`cp-message cp-${message.role}`} aria-label={message.role === 'user' ? '已保存用户消息' : '已保存助手消息'}>{message.role === 'assistant' && <div className="cp-agent-avatar" aria-hidden="true">历</div>}<div className="cp-message-content">{message.historical && <span className="cp-live-historical">历史内容 · 不自动作为当前事实</span>}{message.assistant?.mode === 'synthetic' && <span className="cp-live-historical">构造示例 · 非真实 Agent 回复</span>}{message.role === 'user' && (message.replyToMessageId || message.quotedMessageId) && <span className="cp-replied-to">{message.quotedMessageId ? '引用：' : '回复：'}{conversation.messages.find(item => item.messageId === (message.replyToMessageId ?? message.quotedMessageId))?.content.slice(0, 70) ?? '已保存的询问'}</span>}<MessageText content={message.content} role={message.role} />{message.attachments.map(material => <button className="cp-attachment" key={material.materialId} onClick={() => setInspecting(material)}><span className="cp-file-symbol"><Icon name="attach" size={18} /></span><span>{material.name}<small>{sizeLabel(material.byteSize)}{material.current ? '' : ' · 历史附件'}</small></span><Icon name="chevron" size={15} /></button>)}{message.role === 'assistant' && <div className="cp-reply-tools"><ChatMessageActions message={message} disabled={unavailable} onQuote={() => selectQuote(message)} />{!!message.assistant?.sourceRefs.length && <button onClick={() => setInspecting({replyMessage:message})}>查看依据</button>}</div>}</div></article>)}{(readOnly || !conversation.capabilities.agentAvailable) && <p className="cp-live-system">{readOnly ? '这是旧版模拟会话，仅恢复原始记录；请新建对话保存个人材料。' : '消息与原件已保存。分析服务当前未启用，可以继续保存材料和编辑当前稿。'}</p>}{feedback && <article className="cp-message cp-assistant cp-processing-message" aria-label="历的处理进度"><div className="cp-agent-avatar" aria-hidden="true">历</div><div className="cp-message-content" role="status" aria-live="polite" aria-atomic="true"><MessageText content={feedback.text} role="assistant" /></div></article>}</div>
+        {conversation?.messages.length ? <div className="cp-message-list"><div className="cp-chat-date">已保存的原始对话</div>{conversation.messages.filter(message => message.attachments.length || message.assistant?.sourceRefs.length || message.assistant?.externalReferences?.length || !isLegacySegmentAnnouncement(message.content, message.role)).map(message => <article key={message.messageId} className={`cp-message cp-${message.role}`} aria-label={message.role === 'user' ? '已保存用户消息' : '已保存助手消息'}>{message.role === 'assistant' && <div className="cp-agent-avatar" aria-hidden="true">历</div>}<div className="cp-message-content">{message.historical && <span className="cp-live-historical">历史内容 · 不自动作为当前事实</span>}{message.assistant?.mode === 'synthetic' && <span className="cp-live-historical">构造示例 · 非真实 Agent 回复</span>}{message.role === 'user' && (message.replyToMessageId || message.quotedMessageId) && <span className="cp-replied-to">{message.quotedMessageId ? '引用：' : '回复：'}{conversation.messages.find(item => item.messageId === (message.replyToMessageId ?? message.quotedMessageId))?.content.slice(0, 70) ?? '已保存的询问'}</span>}<MessageText content={message.content} role={message.role} />{message.attachments.map(material => <button className="cp-attachment" key={material.materialId} onClick={() => setInspecting(material)}><span className="cp-file-symbol"><Icon name="attach" size={18} /></span><span>{material.name}<small>{sizeLabel(material.byteSize)}{material.current ? '' : ' · 历史附件'}</small></span><Icon name="chevron" size={15} /></button>)}{message.role === 'assistant' && <div className="cp-reply-tools"><ChatMessageActions message={message} feedback={messageFeedback.forMessage(message.sessionId, message.messageId)} disabled={unavailable} onQuote={() => selectQuote(message)} />{!!message.assistant?.sourceRefs.length && <button onClick={() => setInspecting({replyMessage:message})}>查看依据</button>}</div>}</div></article>)}{(readOnly || !conversation.capabilities.agentAvailable) && <p className="cp-live-system">{readOnly ? '这是旧版模拟会话，仅恢复原始记录；请新建对话保存个人材料。' : '消息与原件已保存。分析服务当前未启用，可以继续保存材料和编辑当前稿。'}</p>}{feedback && <article className="cp-message cp-assistant cp-processing-message" aria-label="历的处理进度"><div className="cp-agent-avatar" aria-hidden="true">历</div><div className="cp-message-content" role="status" aria-live="polite" aria-atomic="true"><MessageText content={feedback.text} role="assistant" /></div></article>}</div>
           : <div className="cp-welcome"><span className="cp-welcome-mark">历</span><h2>从你的经历开始</h2><p>说说你的求职方向，或先上传简历。<br />{workspaceCopy.welcome}</p><p className="cp-live-capability">发送消息或附件后，可在这里查看本次处理状态。</p></div>}
       </div>
       <div className="cp-composer-area">
@@ -699,7 +702,7 @@ export default function ChatPage({ onOpenSettings }: { onOpenSettings?: () => vo
       editor.activate(fresh); active.current = fresh; setConversation(fresh);
     }} />}
 
-    {deleteTarget && <DeleteSessionDialog session={deleteTarget.session} busy={deleting} error={deleteError} onCancel={cancelDelete} onConfirm={() => { void confirmDelete(); }} />}
+    {deleteTarget && <DeleteSessionDialog session={deleteTarget.session} busy={deleting} error={deleteError} onCancel={cancelDelete} feedbackLocked={deleteTarget.operation.selectionLocked} onConfirm={value => { void confirmDelete(value); }} />}
     {renameTarget && <RenameSessionDialog session={renameTarget.session} value={renameName} busy={renaming} locked={!!renameTarget.operation} error={renameError} onChange={setRenameName} onCancel={() => { void cancelRename(); }} onConfirm={() => { void confirmRename(); }} />}
   </div>;
 }

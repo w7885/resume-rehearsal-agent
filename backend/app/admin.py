@@ -68,7 +68,8 @@ def read_overview(connection, today):
         (datetime.combine(first_day, time.min, BEIJING), datetime.combine(today, time.min, BEIJING)),
     ).fetchall()
     total = connection.execute('SELECT count(*) FROM auth.users').fetchone()[0]
-    feedback = dict(connection.execute('SELECT status, count(*) FROM user_feedback GROUP BY status').fetchall())
+    from app.feedback_privacy import cutoff
+    feedback = dict(connection.execute('SELECT status, count(*) FROM user_feedback WHERE created_at > ? GROUP BY status', (cutoff(),)).fetchall())
     by_day = {row['day']: (row['registrations'], row['verified']) for row in counts}
     days = [first_day + timedelta(days=offset) for offset in range(14)]
     series = [{'date': day.isoformat(), 'count': by_day.get(day, (0, 0))[0]} for day in days]

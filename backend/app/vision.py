@@ -73,6 +73,8 @@ async def transcribe_image(media_type: str, raw: bytes, *, budget=None, run_id='
             if not await budget.reserve(reserved):
                 return _failed('budget_exhausted', run_id)
             try:
+                from app.postgres_execution_owner import check_dispatch
+                await asyncio.to_thread(check_dispatch)
                 response = await client.post(url, headers=headers, json=payload)
             except httpx.HTTPError:
                 response = None

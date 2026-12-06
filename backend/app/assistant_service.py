@@ -101,16 +101,32 @@ def validate_reply_target(connection,session,message_id):
     # pass the reply_saved bridge or become permission to modify any draft.
 
 
-def metadata_view(repo,connection,session,message_id):
-    meta=connection.execute('SELECT * FROM assistant_messages WHERE session_id = ? AND message_id = ?',(session['session_id'],message_id)).fetchone()
-    if meta is None:return None
+def _metadata_value(repo,connection,session,meta,external):
     value = {'kind':meta['kind'],'mode':meta['mode'],'replyToUserMessageId':meta['user_message_id'],
             'questionState':question_state(repo,connection,session,meta),'sourceRefs':json.loads(meta['source_refs_json'])}
-    from app.web_citations import citation_view
-    external = citation_view(connection, session['session_id'], message_id=message_id)
     if external:
         value['externalReferences'] = external
     return value
+
+
+def metadata_view(repo,connection,session,message_id):
+    meta=connection.execute('SELECT * FROM assistant_messages WHERE session_id = ? AND message_id = ?',(session['session_id'],message_id)).fetchone()
+    if meta is None:return None
+    from app.web_citations import citation_view
+    return _metadata_value(repo,connection,session,meta,
+                           citation_view(connection,session['session_id'],message_id=message_id))
+
+
+def conversation_metadata(repo,connection,session):
+    rows = list(connection.execute('SELECT * FROM assistant_messages WHERE session_id = ?', (session['session_id'],)))
+    if not rows:
+        return {}
+    from app.web_citations import assistant_citation_views
+    citations = assistant_citation_views(connection, session['session_id'])
+    # Only display lookups are batched. Every question still validates its
+    # current sources, suggestions, revisions and run through question_state.
+    return {row['message_id']: _metadata_value(repo,connection,session,row,citations.get(row['message_id'], []))
+            for row in rows}
 
 
 def prompt_snapshot(repo,connection,session,message_id):

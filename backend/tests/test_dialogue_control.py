@@ -233,6 +233,16 @@ class DialogueControlTests(unittest.TestCase):
         self.assertEqual(doc.questions[0].outcome,'asked')
         self.assertEqual(doc.supplement_quotes,{})
 
+    def test_low_confidence_request_explicitly_asks_for_clarification(self):
+        from app.agent.route import normalize
+        from app.agent.schemas import RouterOutput
+        out = RouterOutput.model_validate(intent('focus', confidence=0.55))
+        normalized = normalize(out, message='请帮我完善这一段。', docs=[], phases={}, suggestion_ids=set())
+        self.assertEqual(normalized.intent, 'meta')
+        self.assertFalse(normalized.answers_pending)
+        self.assertIsNone(normalized.answer_quote)
+        self.assertIn('请明确', normalized.reply or '')
+
     def test_absence_of_goal_cannot_be_saved_as_a_job_direction(self):
         for text in ('没有','不知道','记不清了'):
             with self.subTest(text=text):

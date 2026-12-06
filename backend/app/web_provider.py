@@ -203,6 +203,9 @@ class VolcWebClient:
         self.settings, self.transport, self.resolver = settings, transport, resolver
 
     async def _request(self, operation, payload, on_dispatch):
+        from app.postgres_execution_owner import check_dispatch
+        import asyncio
+        await asyncio.to_thread(check_dispatch)
         endpoint = 'global_search' if operation == 'search' else 'fetch'
         async with httpx.AsyncClient(transport=self.transport, timeout=15, follow_redirects=False, trust_env=False) as client:
             on_dispatch()

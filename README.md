@@ -2,7 +2,7 @@
 
 面向大学生实习与毕业求职的简历修改 Web 应用，内嵌团队自主实现的任务型 Agent。用户提供简历、求职方向及可选岗位描述后，通过对话补充经历；Agent 基于材料追问、提出有依据的改写，经用户明确确认并通过后端校验后更新当前稿，支持预览、复制与 Markdown 下载。
 
-支持本地运行与云端访问。本机默认使用 SQLite；现有云端部署采用 Vercel 前端、Render 后端和 Supabase PostgreSQL／Auth。自行部署时，AI 分析需要在后端配置模型 API 与预算开关；不开启模型时，可使用内容保存、预览和 Markdown 导出。可选 Vosk 中文语音转写在后端所在机器执行，转文字后校对并手动发送；语音输出尚未实现。
+支持本地运行与云端访问。当前账号、会话及稿件联调使用 Supabase；SQLite 用于离线开发与规则回归。现有云端部署采用 Vercel 前端、Render 后端和 Supabase PostgreSQL／Auth。自行部署时，AI 分析需要在后端配置模型 API 与预算开关；不开启模型时，可使用内容保存、预览和 Markdown 导出。可选 Vosk 中文语音转写在后端所在机器执行，转文字后校对并手动发送；语音输出尚未实现。
 
 ## 在线访问与部署状态
 
@@ -44,7 +44,7 @@
 | 对话式交互 | 支持创建、重命名、重开会话及恢复已保存消息与附件 |
 | 账号与云端保存 | 远程模式支持邮箱注册、验证、登录、密码重置及按账号保存；受邀／开放访问由部署配置决定 |
 | 多轮对话记忆 | 保存当前会话的问答、补充事实与处理进度，支持反馈调整和重开恢复；不承诺任意自然语言都能正确定位 |
-| 整份简历检查 | 默认检查基本信息、教育、技能、项目／实习、自我评价／个人优势及奖项；可限定现有章节、跳过或再次调整 |
+| 整份简历检查 | 默认检查技能、项目／实习、自我评价／个人优势；基本信息、教育及奖项保留原文，点名现有教育／奖项章节后可整理；支持跳过或再次调整 |
 | 语音输入 | 浏览器录音后发送到后端，由 Vosk 转为文字；本地部署在本机处理，远程部署在服务器处理；保留输入草稿，校对后手动发送，最长 60 秒，支持取消与失败重试；无语音输出 |
 | 文字简历 | 支持直接粘贴到聊天；无稿件历史时识别候选文字，确认用途后原样建立初始稿并分析 |
 | 文档与图片 | 支持 Markdown、DOCX、PDF、PNG／JPEG；DOCX／文字型 PDF 可提取文字，PNG／JPEG 可选用 `deepseek-flash` 转录，扫描页仍只本地预览 |
@@ -62,14 +62,123 @@
 
 - 前端：TypeScript、React、Vite。
 - 后端：Python、FastAPI、Uvicorn；业务接口与 Agent 在同一个后端服务中运行。
-- 数据：本地默认 SQLite，云端使用 Supabase PostgreSQL，保存会话、原件、来源快照、稿件、建议、运行事件及项目费用记录；远程身份认证由 Supabase Auth 提供。
+- 数据：当前本机联调与云端使用 Supabase PostgreSQL／Auth，保存会话、原件、来源快照、稿件、建议、运行事件及项目费用记录；SQLite 保留用于离线开发和规则回归。
 - 模型：当前客户端默认使用 DeepSeek 文本模型；浏览器不持有模型密钥。
 - 文档处理：DOCX／文字型 PDF 在后端提取，PDF／图片由后端转图、浏览器预览；PNG／JPEG 在聊天处理中可调用 `deepseek-flash` 转录（`VISION_ENABLED=1`，且确认项目预算），扫描型 PDF 未接入识别。
 - 语音输入：Web Audio／AudioWorklet 采集声音并编码为 WAV；FastAPI 校验后由独立 Vosk 子进程离线识别，结果回填输入框，不自动发送。
 
-## 本机启动
+## Supabase 专项联调（本机前后端＋云端开发库）
 
-本机默认使用 SQLite；PostgreSQL 与远程部署配置见下方「PostgreSQL 与远程部署」。
+> 当前账号和存储联调使用 Supabase，离线规则回归可使用 SQLite。约定同时只有一个后端持有 `lilizaillian-dev` 的执行权。本节的 `scripts/team_dev.py` 与 `config/team/` 仍按既有决定仅保留本机，仓库新检出环境不应依赖它们。
+
+### 三件需要分别对齐的事
+
+| 对齐项 | 队员应使用什么 | 如何确认 |
+| --- | --- | --- |
+| 源码 | 团队共同的 `main`，或明确约定的功能分支 | 比较启动输出的分支、提交号与 `modified` 状态 |
+| 联调启动入口 | `scripts/team_dev.py`，以候选提交实际包含的文件为准 | 缺配置明确报错，不静默进入离线界面 |
+| 数据与账号 | 同一独立开发项目的 Auth 和 PostgreSQL | 比较 `check` 输出的 `Team target` 指纹；各成员使用自己的测试账号 |
+
+本机运行的是当前检出的源码。若 `main` 比线上更新，本机展示更新后的功能；若要复现一次线上发布，应先取得前后端对应的准确提交，再在干净工作区检出该版本。拉取代码不会下载平台运行实例、密钥或正式用户数据，也不会使正式账号自动出现在开发项目。
+
+**当前并行限制：** 当前工作区已实现 PostgreSQL 单活动执行者保护：后端启动先取得专用数据库会话锁，再执行恢复；第二个活动后端不能取得执行权。失去连接的旧执行者停止任务，写入与费用操作继续核验执行版本；接手需要重新启动后台。本轮本机已使用 v20，正式站实际运行版本另行核对。团队仍应协调启停，不启动多个 worker；前端各自本地修改不受此限制。
+
+专项联调使用：**本机 React 前端 → 本机 FastAPI 后端 → Supabase 开发项目的 Auth／PostgreSQL**。本机可以验证登录注册和云端保存。源码版本与运行配置分别管理；`git pull` 不会下载平台密钥或自动连接正式数据库。
+
+团队统一使用一个**独立的 Supabase 开发项目（约定名称：`lilizaillian-dev`）**，由维护者创建并分发同一项目的开发配置，队员不各自连接不同项目。仓库仅提供模板；真实开发项目连接信息由维护者私下统一分发，不随仓库公开，也不会自动复制正式数据。开发账号和会话与正式站点分别保存，看到相同登录界面不代表两个环境共用账号或数据。项目显示名称不是连接地址，实际连接值以创建后平台分配的项目URL和连接信息为准。
+
+### 维护者首次准备
+
+1. 创建 Supabase 开发项目，启用邮箱密码认证与邮箱验证；需要向外部队员邮箱发送注册／重置邮件时配置自定义 SMTP。
+2. 在 Auth 的 URL Configuration 中将开发 Site URL 和允许的回调地址设为 `http://127.0.0.1:5173/`，保持正式项目的地址不变。
+3. 向队员私下提供开发项目 URL、publishable key，以及带 TLS 的 **Session pooler** 数据库连接串。数据库密码只能放后端；前端只能放公开的 Auth 配置。团队自行控制开发项目的访问权限，不把正式凭据写入模板。
+4. 后端首次连接开发库时会执行现有建表／迁移。已有数据时先备份；SQLite 历史不会自动导入，开发数据库也不会自动同步正式数据。
+
+### 验证码注册联调
+
+先在开发 Supabase 的 **Authentication → Email Templates → Confirm sign up** 保存当前模板。联调期间可在现有正文中加一行 `<p>你的注册验证码是 <strong>{{ .Token }}</strong>。</p>`，让同一开发项目的旧页面仍可使用邮件链接。随后在 `frontend/.env.team` 设置 `VITE_SIGNUP_VERIFICATION=code` 并重启前端。该开关用于开放注册，默认值 `link`。切换正式环境时分别配置对应的邮件模板和前端构建环境。
+
+在开发环境用能收信的测试邮箱验证原页输入、错误或过期验证码、重新发送，以及邮箱验证后用密码登录。完成旧页面切换后，可从注册确认模板移除 `{{ .ConfirmationURL }}`。密码重置使用独立的 **Reset password** 模板。
+
+### 队员首次配置
+
+安装 Node.js 24、Python 3.13。在项目根目录执行：
+
+```powershell
+python -m venv backend/.venv
+.\backend\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt -r backend/requirements-voice.txt
+.\backend\.venv\Scripts\python.exe backend/scripts/setup_voice_model.py
+npm --prefix frontend ci
+.\backend\.venv\Scripts\python.exe scripts/team_dev.py init
+```
+
+`init` 从 `config/team/` 复制模板到 `backend/.env.team` 与 `frontend/.env.team`，已有文件保持不变。这两个实际配置文件已被 Git 忽略。填写时：
+
+| 文件 | 必须核对的配置 |
+| --- | --- |
+| `backend/.env.team` | `APP_MODE=development`，开发项目的 `SUPABASE_URL`、`SUPABASE_PUBLISHABLE_KEY`、`DATABASE_URL`；连接串含 `sslmode=require` 或 `verify-full` |
+| `frontend/.env.team` | `VITE_APP_MODE=remote`，同一开发项目的 `VITE_SUPABASE_URL` 和 `VITE_SUPABASE_PUBLISHABLE_KEY` |
+| 两边一致 | API 地址 `http://127.0.0.1:3001`；前端固定为 `http://127.0.0.1:5173`；注册模式均为 `open`，或均为 `invited` 并在后端配置受邀邮箱 |
+
+值中包含空格时可使用成对引号；模板不执行Shell插值，不在值后面添加行内注释。检查配置：
+
+```powershell
+.\backend\.venv\Scripts\python.exe scripts/team_dev.py check
+```
+
+缺文件、空连接信息、前后端项目不一致或运行模式错误都会阻止启动，**不会退回 SQLite**。`check` 仅检查配置，不访问数据库、验证登录或调用模型；它也不能证明填写的是开发库，维护者必须自行核对项目。
+
+### 专项启动与验收
+
+先核对候选版本，再分别在两个终端的项目根目录启动：
+
+先在当前工作区执行 `git status --short --branch`。有自己或队友的未提交成果时先保留并处理，不能直接切分支覆盖。工作区干净后，更新团队集成基线：
+
+```powershell
+git switch main
+git pull --ff-only origin main
+python scripts/team_dev.py version
+```
+
+`--ff-only` 失败时先检查分叉，不用强制覆盖。开始个人功能时从该基线创建功能分支；同步已有功能分支则先审查差异并按团队规则集成，不能把新建分支命令当作日常更新方式。
+
+每次更新后按依赖变化执行 `npm --prefix frontend ci` 和后端依赖安装，再运行 `check`。实际 `.env.team` 与已下载的语音模型保留，通常无需重新填写。后端代码更新后手动停止旧后端再启动；使用端口5173的团队前端，不能同时保留旧服务后转到5174。重启前先确认没有队友正在分析，避免中断已开始的任务。
+
+```powershell
+# 终端一：本机后端，加载 backend/.env.team
+.\backend\.venv\Scripts\python.exe scripts/team_dev.py backend
+```
+
+```powershell
+# 终端二：本机前端，加载 frontend/.env.team
+.\backend\.venv\Scripts\python.exe scripts/team_dev.py frontend
+```
+
+打开 `http://127.0.0.1:5173/`，应出现登录／注册页面；使用**开发环境账号**登录，保存一条脱敏测试消息，刷新并重新登录后核对恢复。再用第二个账号检查列表隔离；完整权限、材料处理和模型质量另按用例验证。没有 Supabase 开发项目或配置不完整时，先完成准备，不使用正式库充当可清理的测试库。
+
+端口被旧进程占用时，先在原终端按 Ctrl+C 停止对应进程；脚本不杀其他进程、不改端口。旧的 `VITE_APP_MODE=local` 环境变量不会覆盖团队启动器加载的配置。修改配置后重启对应进程，不能只刷新页面。
+
+团队模板默认启用AI分析、图片识别和语音。维护者首次填写开发用模型密钥，并核对共享预算；当前团队开发上限为491分，已在原总预算中预留，不是每个队员各491分，也不因新库或重启清零。配置一次后，用户无需逐次启用服务；发送内容才按需调用模型，麦克风由用户点击开始录音。启动器会检查模型/预算前提及语音依赖，缺失时明确阻止后端启动，不静默以缺功能状态提供服务。联网供应商配置和每会话许可独立保留，不能仅因模型开启就自动授权联网。
+
+开发模式仅允许本机 HTTP 回环地址，并继续核验 Supabase 身份、邮箱状态、来源及数据归属。正式 `APP_MODE=remote` 仍要求 HTTPS；Render／Vercel 环境拒绝后端开发模式。生产前端构建也不接受 HTTP 后端地址。团队脚本仅用于本机，不作为 Render 的启动命令。
+
+若浏览器能登录，但随后提示“工作台暂时无法核对账号”，先区分数据库连接与 Auth HTTP 请求。`APP_MODE=development` 下的后端认证请求会读取 HTTPX 支持的代理／证书环境变量，以适应本机网络；代理必须是团队信任的配置，证书验证保持开启。修改代理环境后需要从新终端重启后端。正式 `remote` 模式不读取这些环境配置；不要通过关闭 TLS 校验或跳过账号核验解决网络问题。
+
+### 协作与发布
+
+启动的 `Code` 行显示当前分支、提交号与 `modified`：为 `True` 表示运行目录含未提交成果，不能只凭提交号宣称与队友或线上完全一致。`version` 不需要密钥，不联网，也不会替你拉取。`Team target` 是不含密码的连接目标指纹；队员指纹不同时先检查配置，不能通过切回SQLite绕过问题。指纹一致仅证明连接目标相同，不证明账号权限、连通性或业务验收通过。
+
+验收一次队员接入：比较版本与目标 → 登录该队员自己的开发账号 → 保存脱敏测试消息 → 刷新重登后找回 → 切换另一队员账号核对隔离。需要验证AI时使用现有共同预算，不能因换电脑、换账号或新建数据库而重置额度。外部模型密钥、SMTP与数据库密码由维护者一次性私下交接；普通用户不用逐次开启服务。
+
+本轮启动规范和最近修复仍是本地未提交成果，队友现在拉取 `main` 尚不能得到；提交、推送并合入共同分支后才能按本节接入。发布需再选择通过验收的提交，不能把“推送到GitHub”当成“线上已更新”。
+
+日常迭代使用 SQLite。合并后 C 验收固定候选版本，按改动范围补做本节联调，确认后发布同一提交。不要提交实际 `.env.team`、模型密钥、数据库或测试用户的真实简历。
+
+`frontend/vercel.json` 禁用 Git 触发的 Vercel 自动部署，需合并后在后续提交中生效；已有线上版本继续运行。Render 的自动部署开关需要在平台单独设为 `Off`，本仓库配置不能证明手工创建的服务已经关闭。手动发布前后端时，选择一致的业务版本，并保留数据库备份与恢复方式。
+
+## 单机 SQLite 模式（日常开发／本地验收）
+
+团队三人日常各自使用 SQLite，不显示云端登录。C 检出准确候选提交后用同一方式启动。认证和 PostgreSQL 的验收按上方专项流程执行；不需要先建设 Docker 或常驻测试网站。
 
 需要安装 Git、Node.js 24 和 Python 3.13。以下命令以 Windows PowerShell 为例；其他系统需调整虚拟环境的 Python 路径。依赖以 `frontend/package-lock.json` 与 `backend/requirements.txt` 为准。
 
@@ -95,8 +204,11 @@ python -m venv .venv
 已有环境时直接在 `backend` 目录启动。以下模式关闭真实分析，不要求模型密钥：
 
 ```powershell
+$env:APP_MODE = "local"
+$env:DATABASE_URL = Join-Path (Get-Location).Path '.local/team-local.sqlite'
 $env:AGENT_ENABLED = "0"
 $env:AGENT_BUDGET_CONFIRMED = "0"
+$env:VISION_ENABLED = "0"
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 3001 --workers 1
 ```
 
@@ -107,8 +219,12 @@ $env:AGENT_BUDGET_CONFIRMED = "0"
 ```powershell
 cd frontend
 npm ci
-npm run dev
+$env:VITE_APP_MODE = "local"
+Remove-Item Env:VITE_API_BASE_URL -ErrorAction SilentlyContinue
+npm run dev:local
 ```
+
+`npm run dev` 与 `npm run dev:local` 均调用 Vite，作为日常本地入口。核对普通 Vite 模式读取的环境文件没有云端 API 地址，联调配置保留在 `.env.team`。Supabase 联调使用上方 `scripts/team_dev.py` 命令。
 
 前后端启动后，打开 [聊天页面](http://127.0.0.1:5173/)。
 
@@ -118,13 +234,13 @@ npm run dev
 
 调用模型会产生费用。启用前请确认所用 API Key 的可用额度；已有本机数据时，还需核对累计调用费用。停止原后端后，按以下方式启动。基础保存、预览和导出不要求开启模型。
 
-在 `backend` 目录设置当前 PowerShell 的进程环境。密钥通过隐藏输入读取，不写入命令历史中的明文参数：
+在原 `backend` 终端保留 SQLite 的运行模式和数据库路径，只在已从项目总账分配本机额度后配置模型。密钥通过隐藏输入读取，不写入命令历史中的明文参数：
 
 ```powershell
 $env:DEEPSEEK_API_KEY = [System.Net.NetworkCredential]::new("", (Read-Host "输入模型 API Key" -AsSecureString)).Password
 $env:AGENT_ENABLED = "1"
 $env:AGENT_BUDGET_CONFIRMED = "1"
-$env:AGENT_PROJECT_LIMIT_CENTS = "3000"
+$env:AGENT_PROJECT_LIMIT_CENTS = Read-Host "输入已分配给本机的预算上限（分）"
 $env:VISION_ENABLED = "1"
 $env:VISION_MODEL = "deepseek-flash"
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 3001 --workers 1
@@ -227,14 +343,14 @@ GitHub Actions 的 Application checks 包含后端回归、前端测试与构建
 
 本地 SQLite 默认数据库为 `backend/.local/resume-agent.sqlite`，按源码位置确定；远程模式使用配置的 PostgreSQL。后端启动时检查并初始化或迁移对应数据库，保留原件、来源与正文快照；遇到不支持的结构或损坏数据库时会报错，不自动删除重建。升级已有数据前，请先停止后端并备份对应数据库。以下命令用于本地 SQLite，不用于备份或迁移 Supabase 正式库。
 
-在 `backend` 目录可手动执行：
+在 `backend` 目录可手动执行。以下路径对应上面的团队 SQLite 启动示例；若运行时使用其他 SQLite 文件，先核对实际路径再替换：
 
 ```powershell
 # 首次建立或升级结构；再次执行保留数据
-.\.venv\Scripts\python.exe -m app.db init
+.\.venv\Scripts\python.exe -m app.db init --path .local/team-local.sqlite
 
 # 只读检查，不创建缺失文件或自动修复
-.\.venv\Scripts\python.exe -m app.db check
+.\.venv\Scripts\python.exe -m app.db check --path .local/team-local.sqlite
 ```
 
 | 数据类别 | 主要内容 |
@@ -282,10 +398,6 @@ GitHub Actions 的 Application checks 包含后端回归、前端测试与构建
 
 保留默认受邀模式。开放注册时，后端设 `AUTH_ACCESS_MODE=open`，Vercel 对实际部署环境设 `VITE_AUTH_ACCESS_MODE=open` 并重新构建。前端出现注册入口；Supabase 验证邮箱后，用户即可登录使用，无需人工审核。只改前端变量不会绕过后端白名单。模式切换不迁移或重新认领旧会话；所有用户共享当前数据库的项目预算，不会因为注册新账号增加额度。
 
-先在开发 Supabase 的 **Authentication → Email Templates → Confirm sign up** 保存当前模板。联调期间可在现有正文中加一行 `<p>你的注册验证码是 <strong>{{ .Token }}</strong>。</p>`，让同一开发项目的旧页面仍可使用邮件链接。随后在前端构建环境设置 `VITE_SIGNUP_VERIFICATION=code` 并重新构建或重启前端。该开关用于开放注册，默认值 `link`。切换正式环境时分别配置对应的邮件模板和前端构建环境。
-
-在开发环境用能收信的测试邮箱验证原页输入、错误或过期验证码、重新发送，以及邮箱验证后用密码登录。完成旧页面切换后，可从注册确认模板移除 `{{ .ConfirmationURL }}`。密码重置使用独立的 **Reset password** 模板。
-
 上线前在 Supabase 配置：
 
 1. Authentication → Sign In / Providers：启用邮箱密码注册，允许新用户注册，保持 **Confirm email 开启**，不开放匿名登录。
@@ -312,15 +424,19 @@ UI 成功回执表示请求已提交，不保证邮件已投递；账号已存�
 PostgreSQL 测试需单独准备可销毁的本机数据库，名称以 `resume_test_` 开头，并在仅本轮终端环境设置 `RESUME_TEST_POSTGRES_URL`；不能指向正式库或 Supabase 生产库。测试会清理该专用测试库中的业务数据。然后运行：
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p test_postgres.py -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_postgres*.py' -v
 ```
 
-SQLite 全量运行时应不设置 `RESUME_TEST_POSTGRES_URL`，5 项专属 PostgreSQL 测试将明确跳过；独立 PostgreSQL 作业实际连接 PostgreSQL，不使用 SQLite 模拟。GitHub Actions 提供独立 PostgreSQL 16 服务进行相同回归，使用的是构造数据与模拟 Auth/模型，不调用真实供应商。
+SQLite 全量运行时应不设置 `RESUME_TEST_POSTGRES_URL`，专属 PostgreSQL 测试将明确跳过，数量以当前测试发现结果为准；独立 PostgreSQL 作业实际连接 PostgreSQL，不使用 SQLite 模拟。GitHub Actions 提供独立 PostgreSQL 16 服务进行相同回归，使用的是构造数据与模拟 Auth/模型，不调用真实供应商。
 
 SQLite 与 PostgreSQL 回归覆盖范围不同，跳过项不能计为通过，也不能将两套有重叠的测试数量相加作为独立覆盖量。以当前提交的测试结果为准；离线回归不能证明真实模型质量达标或线上完整任务通过。现有注册登录、保存恢复等基本路径已有记录，完整文件处理／结果读回、直接跨账号资源拒绝、并发与预算接续仍需针对实际环境分别核验。
 
 ## 隐私与本地文件
 
 本地方式将会话、附件、稿件和费用记录保存在本机数据库中；远程方式保存到配置的 PostgreSQL 服务。开启模型分析后，所需文字或图片会发送至所配置的模型提供商；可选语音识别在后端所在机器完成，云端是否可用取决于是否安装语音依赖与模型。
+
+回复反馈默认只保存用户确认的问题片段及说明，不自动复制整条回复。浏览器展示遮盖邮箱、手机号及身份证号后的实际提交内容，后端再次遮盖并检查片段归属；姓名、公司等仍需用户自行检查。反馈仅管理员可查看，按提交时间保留 30 天，到期不再展示；配置数据库清理任务后，每分钟删除到期反馈及处理历史。删除会话时可明确勾选同时删除关联反馈。旧版全文记录按原提交时间到期，读取时脱敏，不在更新时擅自改写旧记录。
+
+新环境需由维护者执行 [反馈清理配置](backend/scripts/configure_feedback_retention.sql)，并检查 `cron.job_run_details` 的实际运行结果。该任务使用 Supabase 的 `pg_cron`，与本机后端是否运行无关；数据库停机时无法执行删除，恢复后继续清理。未配置任务时不能宣称已实现自动删除。
 
 `.env`、默认数据库、运行日志、下载的语音模型和其他 `.local/` 内容由 `.gitignore` 排除。忽略规则不能识别任意文件中的密钥或个人信息；请勿将包含个人简历或密钥的文件提交到公开仓库，反馈问题时请先移除个人信息。接口字段与错误说明见 [业务 API 文档](backend/API.md)。

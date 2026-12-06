@@ -82,18 +82,20 @@ export function RenameSessionDialog({ session, value, busy, locked, error, onCha
   </dialog>;
 }
 
-export function DeleteSessionDialog({ session, busy, error, onCancel, onConfirm }: {
-  session: ChatSession; busy: boolean; error: string; onCancel: () => void; onConfirm: () => void;
+export function DeleteSessionDialog({ session, busy, error, onCancel, onConfirm, feedbackLocked }: {
+  session: ChatSession; busy: boolean; error: string; onCancel: () => void; onConfirm: (deleteFeedback: boolean) => void; feedbackLocked: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
+  const [deleteFeedback, setDeleteFeedback] = useState(false);
   useEffect(() => { dialog.current?.showModal(); cancel.current?.focus(); }, []);
   useEffect(() => { if (!busy) cancel.current?.focus(); }, [busy]);
   return <dialog className="cp-delete-dialog" ref={dialog} aria-labelledby="delete-session-title" aria-describedby="delete-session-description" aria-busy={busy} onCancel={event => { event.preventDefault(); if (!busy) onCancel(); }}>
     <h2 id="delete-session-title">删除会话？</h2>
     <p className="cp-delete-name">{session.title}</p>
-    <p id="delete-session-description">将删除本会话的消息、附件和当前稿，无法恢复。</p>
+    <p id="delete-session-description">将删除本会话的消息、附件和当前稿，无法恢复。未勾选时，关联反馈保留至提交满 30 天。</p>
+    <label><input type="checkbox" checked={deleteFeedback} disabled={busy || feedbackLocked} onChange={event => setDeleteFeedback(event.target.checked)} />同时删除我提交的关联反馈及处理记录</label>
     {error && <p className="cp-delete-error" role="alert">{error}</p>}
-    <div className="cp-delete-actions"><button ref={cancel} disabled={busy} onClick={onCancel}>取消</button><button className="cp-delete-confirm" disabled={busy} onClick={onConfirm}>{busy ? '正在删除…' : '删除'}</button></div>
+    <div className="cp-delete-actions"><button ref={cancel} disabled={busy} onClick={onCancel}>取消</button><button className="cp-delete-confirm" disabled={busy} onClick={() => onConfirm(deleteFeedback)}>{busy ? '正在删除…' : '删除'}</button></div>
   </dialog>;
 }

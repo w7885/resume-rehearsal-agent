@@ -100,10 +100,18 @@ class Repository:
         # Used only by the trusted HTTP service for one short request transaction.
         # Never reuse a bound Repository across transactions or threads.
         self._connection = _connection
+        from app.postgres_execution_owner import CURRENT_EXECUTION
+        self.execution_binding = CURRENT_EXECUTION.get()
         self._touched_sessions = set()
 
     @contextmanager
     def _connection_scope(self, *, write=False):
+        from app.postgres_execution_owner import execution_scope
+        with execution_scope(self.execution_binding), self._storage_scope(write=write) as connection:
+            yield connection
+
+    @contextmanager
+    def _storage_scope(self, *, write=False):
         if self._connection is not None:
             if not self._connection.in_transaction:
                 raise RepositoryError("storage_failed", "业务事务已经结束。")
@@ -695,12 +703,16 @@ class Repository:
                 "ORDER BY coalesce(page_number, json_extract(origin_json, '$.paragraph'), line_start, 0), source_id, source_revision", (context.session_id, material_id))]
             return {"material": self._material(row), "sources": sources}
 
-    def delete_session(self, context: RequestContext):
+    def delete_session(self, context: RequestContext, *, delete_feedback=False):
         self._user_path(context)
         with self._operation(context, write=True) as (connection, session):
             active = connection.execute("SELECT 1 FROM agent_run_requests WHERE session_id=? AND status='running' LIMIT 1", (context.session_id,)).fetchone()
             if session['status'] == 'running' or active:
                 raise RepositoryError('run_busy', '会话正在处理中，请先完成或停止任务再删除。')
             self._touch(connection, context.session_id)
+            if delete_feedback and getattr(connection, 'dialect', None) == 'postgresql':
+                connection.execute("""DELETE FROM user_feedback WHERE submitter_id::text = ?
+                    AND message_context_json::jsonb ->> 'sessionId' = ?""",
+                    (session['owner_user_id'], context.session_id))
             connection.execute("DELETE FROM sessions WHERE session_id = ?", (context.session_id,))
             return {"sessionId": context.session_id, "deleted": True}
